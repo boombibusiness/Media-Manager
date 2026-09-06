@@ -68,11 +68,10 @@
         .path-display { font-family: monospace; font-size: 11px; color: #888; margin-top: 10px; word-break: break-all; }
         .header-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; border-bottom: 1px solid #333; padding-bottom: 15px; }
         
-        /* Grid and Perfectly Padded Nested Folders */
+        /* Grid and Nested Folders */
         .grid { display: flex; flex-direction: column; gap: 15px; margin-top: 15px; transition: 0.3s; }
         .folder-group { display: flex; flex-direction: column; gap: 15px; }
         
-        /* Pure CSS nested padding stops horizontal overflow dynamically AND syncs the exact 25px gap */
         .nested-container { display: none; width: 100%; flex-direction: column; gap: 15px; padding-left: 25px; border-left: 2px solid #333; box-sizing: border-box; grid-column: 1 / -1; }
         .nested-container.open { display: flex; }
         
@@ -93,7 +92,6 @@
         .log-card { background: #111; border: 1px solid #333; border-radius: 10px; padding: 20px; display: flex; flex-direction: column; gap: 10px; position: relative; transition: 0.2s; cursor: grab; box-sizing: border-box; }
         .log-card:active { cursor: grabbing; border-color: #fff; }
         
-        /* Renamable Title Styling */
         .log-title { font-weight: bold; font-size: 14px; letter-spacing: 1px; color: #aec6cf; text-transform: uppercase; cursor: pointer; transition: 0.2s; width: max-content; user-select: none; }
         .log-title:hover { color: #ffffff; text-shadow: 0 0 5px rgba(255,255,255,0.3); }
         .log-date { font-size: 11px; color: #888; margin-bottom: 5px; font-family: monospace; pointer-events: none; }
@@ -164,6 +162,27 @@
         #customNameInput:focus { border-color: #fff; }
         #dropZone { flex: 1; margin: 0; box-sizing: border-box; border: 2px dashed #666; background: #0a0a0a; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #888; font-size: 13px; cursor: pointer; transition: 0.2s; overflow: hidden; text-align: center; padding: 15px; }
         #dropZone.hover { border-color: #fff; color: #fff; background: #111; }
+
+        /* Compact Placeholder for Timestamp Time Input */
+        #tsTimeInput::placeholder {
+            font-size: 9px;
+            letter-spacing: 0.5px;
+            color: #777;
+        }
+
+        .ts-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: #111;
+            border: 1px solid #222;
+            border-radius: 6px;
+            padding: 6px 10px;
+            transition: 0.15s;
+        }
+        .ts-item:active {
+            border-color: #aec6cf;
+        }
     </style>
 </head>
 <body>
@@ -191,8 +210,8 @@
 <button id="settingsBtn" onclick="document.getElementById('settingsModal').classList.remove('hidden')" title="Open App Settings">⚙️</button>
 <input type="file" id="hiddenFileInput" style="display: none;">
 
-<!-- UNIVERSAL CONFIRM MODAL -->
-<div id="confirmModal" class="settings-modal hidden" style="z-index: 400;">
+<!-- UNIVERSAL CONFIRM MODAL (ELEVATED Z-INDEX TO DISPLAY OVER ALL OTHER MODALS) -->
+<div id="confirmModal" class="settings-modal hidden" style="z-index: 600;">
     <div class="settings-content" style="width: 350px; text-align: center;">
         <h3 id="confirmTitle" style="border: none; margin-bottom: 10px; font-size: 18px; color: #ff5555;">Confirm</h3>
         <p id="confirmText" style="font-size: 13px; color: #ccc; margin-bottom: 25px;">Are you sure?</p>
@@ -228,12 +247,10 @@
     </div>
 </div>
 
-<!-- Settings Modal (HORIZONTAL SPLIT) -->
+<!-- Settings Modal -->
 <div id="settingsModal" class="settings-modal hidden">
     <div class="settings-content" style="width: 780px; max-width: 90vw; padding: 40px;">
-        
         <div style="display: flex; gap: 40px;">
-            
             <!-- LEFT COLUMN: SETTINGS -->
             <div style="flex: 1; border-right: 1px dashed #333; padding-right: 40px;">
                 <h3>Settings</h3>
@@ -243,7 +260,7 @@
                 </div>
                 <div class="setting-row">
                     <span style="font-size: 13px; color: #ccc;">Isolate Media (Single Photo/Vid)</span>
-                    <input type="checkbox" id="isolateToggle" onchange="saveSettings()">
+                    <input type="checkbox" id="isolateToggle" onchange="saveSettings(); updateIsolateQuickUI();">
                 </div>
                 <div class="setting-row">
                     <span style="font-size: 13px; color: #ccc;">Bring Opened Folders to Front</span>
@@ -277,7 +294,7 @@
                 </div>
 
                 <div class="setting-row">
-                    <span style="font-size: 13px; color: #ccc;">Primary Browser (For Logins)</span>
+                    <span style="font-size: 13px; color: #ccc;">Primary Browser (For Logins)<button type="button" class="icon-btn" style="padding: 2px 6px; font-size: 11px; background: transparent; border: 1px solid #444; color: #888; margin-left: 6px; border-radius: 50%;" onclick="document.getElementById('browserHelpModal').classList.remove('hidden')" title="Which browser should I pick?">?</button></span>
                     <select id="browserSelect" class="browser-dropdown" onchange="saveSettings()">
                         <option value="__overridden__" disabled style="display:none;">(Overridden by Cookie File)</option>
                         <option value="chrome">Chrome</option>
@@ -290,7 +307,7 @@
                     </select>
                 </div>
 
-                <div class="setting-row" style="border-bottom: none; margin-bottom: 0; padding-bottom: 0; align-items: flex-start;">
+                <div class="setting-row" style="align-items: flex-start;">
                     <span style="font-size: 13px; color: #ccc; padding-top: 7px;">Manual Cookie File<button type="button" class="icon-btn" style="padding: 2px 6px; font-size: 11px; background: transparent; border: 1px solid #444; color: #888; margin-left: 6px; border-radius: 50%;" onclick="document.getElementById('cookieHelpModal').classList.remove('hidden')" title="How do I get a cookies.txt file?">?</button></span>
                     <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 6px;">
                         <div style="display: flex; gap: 6px;">
@@ -301,6 +318,31 @@
                         <input type="file" id="manualCookieFileInput" accept=".txt" style="display: none;" onchange="handleManualCookieFile(event)">
                     </div>
                 </div>
+
+                <div class="setting-row" style="border-bottom: none; margin-bottom: 0; padding-bottom: 0; flex-direction: column; align-items: flex-start; gap: 8px;">
+                    <span style="font-size: 13px; color: #ccc;">Downloads</span>
+                    <select id="videoQualitySelect" class="browser-dropdown" style="width: 100%;" title="Applies to video downloads (not Audio Only)" onchange="saveSettings()">
+                        <option value="best">Best Available - H.264 preferred (Default)</option>
+                        <option value="highest">Highest Quality (any codec)</option>
+                        <option value="4k">4K</option>
+                        <option value="2k">2K</option>
+                        <option value="1080p">1080p</option>
+                        <option value="720p">720p</option>
+                        <option value="480p">480p</option>
+                        <option value="360p">360p</option>
+                        <option value="240p">240p</option>
+                        <option value="144p">144p</option>
+                        <option value="worst">Worst Quality</option>
+                    </select>
+                    <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #ccc; cursor: pointer;">
+                        <input type="checkbox" id="audioOnlyToggle" onchange="updateDownloadModeUI('audio'); saveSettings();">
+                        Audio Only (MP3, best quality)
+                    </label>
+                    <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #ccc; cursor: pointer;">
+                        <input type="checkbox" id="videoOnlyToggle" onchange="updateDownloadModeUI('video'); saveSettings();">
+                        Video Only (No Audio)
+                    </label>
+                </div>
             </div>
 
             <!-- RIGHT COLUMN: HELP & INFO -->
@@ -308,31 +350,17 @@
                 <h3>Help & Info</h3>
                 <div style="font-size: 12px; color: #aaa; line-height: 1.8; text-align: left; background: #0a0a0a; padding: 25px; border-radius: 8px; border: 1px solid #222;">
                     <span style="color: #fff; font-weight: bold;">Video Tutorial:</span><br>Watch this guide for all the available functions:<br>
-                    <!-- TUTORIAL LINK SLOT -->
                     <a href="#" onclick="require('electron').shell.openExternal('https://youtu.be/oisci5gtDCU'); return false;" style="color: #aec6cf; text-decoration: none; word-break: break-all;">https://youtu.be/oisci5gtDCU</a>
                     <br><br>
-                    
                     <span style="color: #fff; font-weight: bold;">Supported Platforms:</span><br>
                     YouTube, X / Twitter, Instagram, Weverse, Pinterest, TikTok
-                    
                     <br><br>
-                    
                     <span style="color: #fff; font-weight: bold;">Contact / Bugs / Requests:</span><br>
                     IG: @boomb.i_<br>
                     Email: boomb.ibusiness@gmail.com
-                    
-                    <br><br>
-                    
-                    <span style="color: #e5c07b; font-weight: bold;">Note:</span> TikTok downloads can occasionally be inconsistent due to anti-scraping systems. If a download fails, simply retry the link.
-                    
-                    <br><br>
-                    
-                    <span style="color: #e5c07b; font-weight: bold;">Note:</span> MediaManager auto-updates its yt-dlp and gallery-dl engines every time it opens. If YouTube downloads suddenly start failing app-wide (e.g. an HTTP 403 error), it's almost always a temporary break on YouTube's end, not this app - this happens periodically to every yt-dlp-based tool. Relaunching in a day or two, once a fix ships upstream, usually resolves it.
                 </div>
             </div>
-
         </div>
-
         <button onclick="document.getElementById('settingsModal').classList.add('hidden')" style="width: 100%; margin-top: 35px;">Close Settings</button>
     </div>
 </div>
@@ -341,15 +369,62 @@
     <div class="settings-content">
         <h3>Manual Cookie File</h3>
         <div style="font-size: 12px; color: #aaa; line-height: 1.8; text-align: left;">
-            If your browser keeps failing to supply cookies automatically (common on newer Chrome versions), export them by hand instead:
-            <ol style="padding-left: 18px; margin: 14px 0;">
-                <li style="margin-bottom: 10px;">Install the <a href="#" onclick="require('electron').shell.openExternal('https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc'); return false;" style="color: #aec6cf; text-decoration: none;">"Get cookies.txt LOCALLY"</a> Chrome extension.</li>
-                <li style="margin-bottom: 10px;">While logged in to the site, click the extension icon and export your active session to a <code>cookies.txt</code> file.</li>
-                <li>Come back here, click <strong>Browse...</strong>, and select that <code>.txt</code> file.</li>
-            </ol>
-            <span style="color: #e5c07b; font-weight: bold;">Note:</span> this file is a one-time snapshot, not a live connection — if the site logs you out or the session expires, you'll need to re-export it.
+            Export active browser cookies via the "Get cookies.txt LOCALLY" extension and select the file in settings.
         </div>
         <button onclick="document.getElementById('cookieHelpModal').classList.add('hidden')" style="width: 100%; margin-top: 25px;">Close</button>
+    </div>
+</div>
+
+<!-- PROJECT NOTES & TIMESTAMP TABS MODAL -->
+<div id="notesModal" class="settings-modal hidden" style="z-index: 400;">
+    <div class="settings-content" style="width: 500px;">
+        <h3>Project Notes</h3>
+        <textarea id="projectNotesText" placeholder="Free-form notes for this project..." style="width: 100%; height: 85px; background: #0a0a0a; color: #fff; border: 1px solid #444; border-radius: 6px; padding: 8px; font-size: 12px; resize: vertical;" oninput="saveProjectNotes()" onchange="saveProjectNotes()"></textarea>
+
+        <div style="margin-top: 15px; padding-top: 15px; border-top: 1px solid #222;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                <div style="font-size: 13px; color: #ccc;">Timestamps <span style="font-size: 10px; color: #666;">(clip-marking)</span></div>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                    <select id="tsSortSelect" class="sort-dropdown" style="font-size: 10px; padding: 3px 6px;" onchange="changeTimestampSort()">
+                        <option value="chrono">Chronological</option>
+                        <option value="custom">Custom</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- Video Tabs Bar -->
+            <div id="tsTabBar" style="display: flex; gap: 6px; align-items: center; overflow-x: auto; padding-bottom: 6px; margin-bottom: 10px; scrollbar-width: thin;"></div>
+
+            <input type="text" id="notesSourceUrl" placeholder="Source video URL (optional - makes timestamps clickable)..." style="width: 100%; margin-bottom: 8px;" oninput="saveActiveSourceUrl()" onchange="saveActiveSourceUrl(); renderTimestamps();">
+            <div style="display: flex; gap: 6px; margin-bottom: 10px;">
+                <input type="text" id="tsTimeInput" placeholder="mm:ss" maxlength="8" style="width: 70px;" oninput="formatTimestampInput(this)" onblur="normalizeTimeInput(this)" onkeypress="if(event.key==='Enter') addTimestamp()">
+                <input type="text" id="tsNoteInput" placeholder="Note (e.g. great reaction)..." style="flex: 1;" onkeypress="if(event.key==='Enter') addTimestamp()">
+                <button class="btn-outline" style="padding: 6px 12px; font-size: 10px;" onclick="addTimestamp()">+ Add</button>
+            </div>
+            <div id="timestampList" style="display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow-y: auto;"></div>
+        </div>
+
+        <button onclick="commitActiveTabInputs(); document.getElementById('notesModal').classList.add('hidden')" style="width: 100%; margin-top: 20px;">Close</button>
+    </div>
+</div>
+
+<div id="globalBinsHelpModal" class="settings-modal hidden" style="z-index: 400;">
+    <div class="settings-content">
+        <h3>Sync Limits</h3>
+        <div style="font-size: 12px; color: #aaa; line-height: 1.8; text-align: left;">
+            Large bins pause auto-sync to prevent lag. Adjust limits in Settings.
+        </div>
+        <button onclick="document.getElementById('globalBinsHelpModal').classList.add('hidden')" style="width: 100%; margin-top: 25px;">Close</button>
+    </div>
+</div>
+
+<div id="browserHelpModal" class="settings-modal hidden" style="z-index: 400;">
+    <div class="settings-content">
+        <h3>Which Browser?</h3>
+        <div style="font-size: 12px; color: #aaa; line-height: 1.8; text-align: left;">
+            Firefox provides the most reliable saved cookie access without encryption barriers.
+        </div>
+        <button onclick="document.getElementById('browserHelpModal').classList.add('hidden')" style="width: 100%; margin-top: 25px;">Close</button>
     </div>
 </div>
 
@@ -362,7 +437,7 @@
                 <h3 style="color: #aec6cf; margin: 0;">Global Bins</h3>
                 <div style="display: flex; align-items: center; gap: 4px;">
                     <button class="icon-btn" style="padding: 2px 6px; font-size: 12px; background: transparent; border: none; color: #888;" onclick="showLoading(() => renderFavorites(true), 'SYNCING BINS...')" title="Force Refresh Bins & File Counts">🔄</button>
-                    <div title="Large bins pause auto-sync to prevent lag. Downloads work perfectly, but file counts require a manual refresh. Adjust limits in Settings." style="cursor: help; display: flex; align-items: center; justify-content: center; font-size: 13px; color: #888; font-weight: bold; margin-left: 2px;">?</div>
+                    <button type="button" class="icon-btn" style="padding: 2px 6px; font-size: 11px; background: transparent; border: 1px solid #444; color: #888; margin-left: 2px; border-radius: 50%;" onclick="document.getElementById('globalBinsHelpModal').classList.remove('hidden')" title="What are sync limits?">?</button>
                 </div>
             </div>
             <button class="btn-outline" style="padding: 6px 12px; font-size: 10px;" onclick="addFavorite()" title="Add a folder to Global Bins">+ ADD</button>
@@ -392,9 +467,15 @@
 <div id="inputPanel">
     <div id="inputTab" onclick="toggleInput()" title="Toggle Media Injector">MEDIA INPUT</div>
     <div class="input-container">
-        <div class="input-column">
-            <textarea id="links" placeholder="Paste link here (Ctrl+V or Right-Click)..."></textarea>
-            <input type="text" id="customNameInput" placeholder="Override Name (Optional)...">
+        <div style="display: flex; gap: 8px; flex: 1; align-items: stretch;">
+            <div style="display: flex; flex-direction: column; gap: 5px; justify-content: flex-start; padding-top: 1px;">
+                <button type="button" id="isolateQuickToggle" class="icon-btn" style="width: 22px; height: 22px; padding: 0; font-size: 11px; font-weight: bold; background: transparent; border: 1px solid #444; color: #888; border-radius: 4px; transition: all 0.2s;" onclick="toggleIsolateQuick()" title="Isolate Media (quick toggle - mirrors the Settings option)">I</button>
+                <button type="button" id="clearInputBtn" class="icon-btn" style="width: 22px; height: 22px; padding: 0; font-size: 11px; font-weight: bold; background: transparent; border: 1px solid #444; color: #888; border-radius: 4px; transition: all 0.15s;" onclick="clearMediaInput()" title="Clear Media Input (link, name, and staged file)">C</button>
+            </div>
+            <div class="input-column">
+                <textarea id="links" placeholder="Paste link here (Ctrl+V or Right-Click)..."></textarea>
+                <input type="text" id="customNameInput" placeholder="Override Name (Optional)...">
+            </div>
         </div>
         <div id="dropZone" title="Click to open file explorer">Click to browse, or<br>Drag & Drop Local Files or ZIPs here</div>
     </div>
@@ -408,9 +489,7 @@
         <button id="tab-logs" class="tab-btn" onclick="switchMainTab('logs')">MEDIA LOGS</button>
     </div>
 
-    <!-- ========================================== -->
-    <!-- TAB 1: MEDIA LOGS                          -->
-    <!-- ========================================== -->
+    <!-- TAB 1: MEDIA LOGS -->
     <div id="logsView" class="hidden">
         <div class="header-bar">
             <div style="display: flex; align-items: center; gap: 15px;">
@@ -428,11 +507,21 @@
             </div>
         </div>
         <div id="logsGrid" class="logs-grid"></div>
+
+        <div id="hotlinksSection" style="margin-top: 30px; padding-top: 20px; border-top: 1px solid #222;">
+            <div class="header-bar" style="margin-bottom: 12px;">
+                <h3 style="margin: 0;">Hotlinks</h3>
+            </div>
+            <div style="display: flex; gap: 8px; margin-bottom: 12px;">
+                <input type="text" id="hotlinkLabelInput" placeholder="Label (optional)..." style="width: 180px;">
+                <input type="text" id="hotlinkUrlInput" placeholder="Paste a URL..." style="flex: 1;" onkeypress="if(event.key === 'Enter') addHotlink()">
+                <button class="btn-outline" style="padding: 6px 14px; font-size: 10px;" onclick="addHotlink()">+ Add</button>
+            </div>
+            <div id="hotlinksList" style="display: flex; flex-direction: column; gap: 6px;"></div>
+        </div>
     </div>
 
-    <!-- ========================================== -->
-    <!-- TAB 2: MEDIA DOWNLOADER (Core App)         -->
-    <!-- ========================================== -->
+    <!-- TAB 2: MEDIA DOWNLOADER -->
     <div id="downloaderView">
         <!-- STATE 1: SETUP -->
         <div id="setupSection" class="section">
@@ -466,7 +555,6 @@
             </div>
 
             <input type="search" id="projectSearch" placeholder="Search projects..." oninput="loadProjects()" style="margin-bottom: 25px;">
-            
             <div id="existingProjectsGrid" class="grid"></div>
         </div>
 
@@ -476,6 +564,7 @@
                 <h3 id="activeProjectTitle" style="color: #aec6cf; margin: 0;">Project Name</h3>
                 <div style="display: flex; gap: 10px;">
                     <button class="icon-btn" onclick="openExplorer(activeProjectFolder)" title="Open Project in File Explorer">📂 OPEN</button>
+                    <button class="icon-btn" onclick="openProjectNotes()" title="Project Notes & Timestamps">📝 NOTES</button>
                     <button class="btn-outline" style="padding: 6px 12px; font-size: 10px;" onclick="showLoading(resetToProjects, 'SCANNING PROJECTS...')" title="Return to Projects List">Back</button>
                 </div>
             </div>
@@ -532,6 +621,13 @@
     let isInputOpen = false;
     let isFavsOpen = false;
 
+    // --- UTILITIES ---
+    function escapeHtml(unsafe) {
+        return (unsafe || '').replace(/[&<"'>]/g, function (m) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m];
+        });
+    }
+    
     // --- ASYNC LOADING ENGINE ---
     function showLoading(callback, message = "LOADING...") {
         const overlay = document.getElementById('loadingOverlay');
@@ -694,13 +790,14 @@
             el.classList.remove('drag-top', 'drag-bottom', 'drag-left', 'drag-right', 'drag-over');
 
             if (dragSourceId !== null && dragSourceId !== targetId) {
-                const fromIdx = arr.findIndex(x => typeof x === 'object' ? x.path === dragSourceId : x === dragSourceId);
-                const toIdx = arr.findIndex(x => typeof x === 'object' ? x.path === targetId : x === targetId);
+                const getId = x => typeof x === 'object' ? (x.id || x.path || x.name) : x;
+                const fromIdx = arr.findIndex(x => getId(x) === dragSourceId);
+                const toIdx = arr.findIndex(x => getId(x) === targetId);
                 
                 if (fromIdx !== -1 && toIdx !== -1) {
                     if (isTop || isBottom) {
                         const draggedItem = arr.splice(fromIdx, 1)[0];
-                        const newToIdx = arr.findIndex(x => typeof x === 'object' ? x.path === targetId : x === targetId);
+                        const newToIdx = arr.findIndex(x => getId(x) === targetId);
                         if (isTop) arr.splice(newToIdx, 0, draggedItem);
                         else arr.splice(newToIdx + 1, 0, draggedItem);
                     } else {
@@ -717,6 +814,465 @@
             dragSourceType = null; dragSourceId = null;
         }
     }
+
+    // --- ISOLATE QUICK TOGGLE / CLEAR INPUT ---
+    function toggleIsolateQuick() {
+        const toggle = document.getElementById('isolateToggle');
+        toggle.checked = !toggle.checked;
+        saveSettings();
+        updateIsolateQuickUI();
+    }
+    function updateIsolateQuickUI() {
+        const on = document.getElementById('isolateToggle').checked;
+        const btn = document.getElementById('isolateQuickToggle');
+        if (!btn) return;
+        btn.style.background = on ? '#aec6cf' : 'transparent';
+        btn.style.color = on ? '#000000' : '#888888';
+        btn.style.borderColor = on ? '#aec6cf' : '#444444';
+        btn.style.boxShadow = on ? '0 0 8px rgba(174, 198, 207, 0.4)' : 'none';
+    }
+    function clearMediaInput() {
+        document.getElementById('links').value = '';
+        document.getElementById('customNameInput').value = '';
+        stagedFile = "";
+        dropZone.innerHTML = "Click to browse, or<br>Drag & Drop Local Files or ZIPs here";
+
+        const btn = document.getElementById('clearInputBtn');
+        if (btn) {
+            btn.style.background = '#ff5555';
+            btn.style.borderColor = '#ff5555';
+            btn.style.color = '#ffffff';
+            btn.style.boxShadow = '0 0 8px rgba(255, 85, 85, 0.6)';
+            btn.style.transform = 'scale(0.9)';
+            setTimeout(() => {
+                btn.style.background = 'transparent';
+                btn.style.borderColor = '#444';
+                btn.style.color = '#888';
+                btn.style.boxShadow = 'none';
+                btn.style.transform = 'none';
+            }, 200);
+        }
+    }
+
+    // --- PROJECT NOTES, VIDEO TABS & TIMESTAMPS ---
+    function getNotesKey() { return 'notes_' + activeProjectFolder; }
+
+    function getProjectNotesData() {
+        let data = {};
+        try {
+            data = JSON.parse(localStorage.getItem(getNotesKey()) || '{}');
+        } catch(e) { data = {}; }
+
+        if (!data.tabs || data.tabs.length === 0) {
+            data.tabs = [{
+                id: 'tab_default',
+                name: 'Video 1',
+                sourceUrl: data.sourceUrl || '',
+                sort: 'chrono',
+                timestamps: data.timestamps || []
+            }];
+            data.activeTabId = 'tab_default';
+        }
+        if (!data.activeTabId || !data.tabs.some(t => t.id === data.activeTabId)) {
+            data.activeTabId = data.tabs[0].id;
+        }
+        return data;
+    }
+
+    function saveProjectNotesData(data) {
+        if (!activeProjectFolder) return;
+        localStorage.setItem(getNotesKey(), JSON.stringify(data));
+    }
+
+    function commitActiveTabInputs() {
+        if (!activeProjectFolder) return;
+        const data = getProjectNotesData();
+        const tab = data.tabs.find(t => t.id === data.activeTabId);
+        if (tab) {
+            const urlEl = document.getElementById('notesSourceUrl');
+            if (urlEl) tab.sourceUrl = urlEl.value.trim();
+            const sortEl = document.getElementById('tsSortSelect');
+            if (sortEl) tab.sort = sortEl.value;
+        }
+        const notesEl = document.getElementById('projectNotesText');
+        if (notesEl) data.text = notesEl.value;
+        saveProjectNotesData(data);
+    }
+
+    function loadProjectNotes() {
+        const data = getProjectNotesData();
+        document.getElementById('projectNotesText').value = data.text || '';
+        renderTimestampTabs();
+        renderActiveTabContent();
+    }
+
+    function saveProjectNotes() {
+        if (!activeProjectFolder) return;
+        const data = getProjectNotesData();
+        data.text = document.getElementById('projectNotesText').value;
+        saveProjectNotesData(data);
+    }
+
+    function openProjectNotes() {
+        if (!activeProjectFolder) { logStatus('Open a project first.', 'warn'); return; }
+        loadProjectNotes();
+        document.getElementById('notesModal').classList.remove('hidden');
+    }
+
+    function getActiveTab() {
+        const data = getProjectNotesData();
+        return data.tabs.find(t => t.id === data.activeTabId) || data.tabs[0];
+    }
+
+    function saveActiveSourceUrl() {
+        const data = getProjectNotesData();
+        const tab = data.tabs.find(t => t.id === data.activeTabId);
+        if (tab) {
+            tab.sourceUrl = document.getElementById('notesSourceUrl').value.trim();
+            saveProjectNotesData(data);
+        }
+    }
+
+    function switchTimestampTab(targetTabId) {
+        commitActiveTabInputs();
+        const data = getProjectNotesData();
+        data.activeTabId = targetTabId;
+        saveProjectNotesData(data);
+        renderTimestampTabs();
+        renderActiveTabContent();
+    }
+
+    function addNewTimestampTab() {
+        commitActiveTabInputs();
+        const data = getProjectNotesData();
+        const newIndex = data.tabs.length + 1;
+        const newTab = {
+            id: 'tab_' + Date.now().toString(36) + Math.random().toString(36).substring(2, 6),
+            name: `Video ${newIndex}`,
+            sourceUrl: '',
+            sort: 'chrono',
+            timestamps: []
+        };
+        data.tabs.push(newTab);
+        data.activeTabId = newTab.id;
+        saveProjectNotesData(data);
+        renderTimestampTabs();
+        renderActiveTabContent();
+    }
+
+    function deleteTimestampTab(tabId) {
+        commitActiveTabInputs();
+        const data = getProjectNotesData();
+        data.tabs = data.tabs.filter(t => t.id !== tabId);
+        if (data.tabs.length === 0) {
+            data.tabs = [{
+                id: 'tab_' + Date.now().toString(36),
+                name: 'Video 1',
+                sourceUrl: '',
+                sort: 'chrono',
+                timestamps: []
+            }];
+        }
+        if (data.activeTabId === tabId) {
+            data.activeTabId = data.tabs[0].id;
+        }
+        saveProjectNotesData(data);
+        renderTimestampTabs();
+        renderActiveTabContent();
+    }
+
+    function startRenameTab(tabId, nameSpan, currentName) {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.value = currentName;
+        input.style.cssText = 'background: #000; color: #fff; border: 1px solid #aec6cf; border-radius: 3px; padding: 2px 4px; font-size: 11px; width: 75px; outline: none;';
+        nameSpan.replaceWith(input);
+        input.focus();
+        input.select();
+
+        input.addEventListener('click', (e) => e.stopPropagation());
+        input.addEventListener('dblclick', (e) => e.stopPropagation());
+
+        let saved = false;
+        const finishRename = () => {
+            if (saved) return;
+            saved = true;
+            const newName = input.value.trim() || currentName;
+            const data = getProjectNotesData();
+            const target = data.tabs.find(t => t.id === tabId);
+            if (target) target.name = newName;
+            saveProjectNotesData(data);
+            renderTimestampTabs();
+        };
+
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') finishRename();
+            if (e.key === 'Escape') { saved = true; renderTimestampTabs(); }
+        });
+        input.addEventListener('blur', finishRename);
+    }
+
+    function renderTimestampTabs() {
+        const data = getProjectNotesData();
+        const bar = document.getElementById('tsTabBar');
+        if (!bar) return;
+        bar.innerHTML = '';
+
+        data.tabs.forEach(tab => {
+            const isActive = tab.id === data.activeTabId;
+            const tabBtn = document.createElement('div');
+            tabBtn.style.cssText = `
+                display: flex; align-items: center; gap: 6px; padding: 4px 8px; font-size: 11px;
+                border-radius: 4px; border: 1px solid ${isActive ? '#aec6cf' : '#333'};
+                background: ${isActive ? '#182428' : '#111'}; color: ${isActive ? '#aec6cf' : '#888'};
+                font-weight: ${isActive ? 'bold' : 'normal'}; cursor: pointer; white-space: nowrap; transition: 0.2s; user-select: none;
+            `;
+            tabBtn.title = "Click to select, double-click to rename";
+
+            const titleSpan = document.createElement('span');
+            titleSpan.innerText = tab.name || 'Video';
+            titleSpan.ondblclick = (e) => {
+                e.stopPropagation();
+                startRenameTab(tab.id, titleSpan, tab.name);
+            };
+            tabBtn.appendChild(titleSpan);
+
+            tabBtn.onclick = () => {
+                if (data.activeTabId !== tab.id) {
+                    switchTimestampTab(tab.id);
+                }
+            };
+
+            if (data.tabs.length > 1) {
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'icon-btn danger';
+                delBtn.style.cssText = 'padding: 1px 5px; font-size: 9px; line-height: 1; border-radius: 3px; cursor: pointer;';
+                delBtn.innerText = '✕';
+                delBtn.title = 'Delete Tab';
+                delBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    showCustomConfirm('Delete Video Tab', `Permanently delete '${tab.name}' and all its timestamps?`, 'Delete', 'deleteVideoTab', tab.id, true);
+                };
+                tabBtn.appendChild(delBtn);
+            }
+
+            bar.appendChild(tabBtn);
+        });
+
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.style.cssText = 'padding: 4px 8px; font-size: 10px; background: transparent; border: 1px dashed #444; color: #888; border-radius: 4px; cursor: pointer; white-space: nowrap;';
+        addBtn.innerText = '+ Add Tab';
+        addBtn.onclick = addNewTimestampTab;
+        bar.appendChild(addBtn);
+    }
+
+    function renderActiveTabContent() {
+        const tab = getActiveTab();
+        document.getElementById('notesSourceUrl').value = tab.sourceUrl || '';
+        document.getElementById('tsSortSelect').value = tab.sort || 'chrono';
+        renderTimestamps();
+    }
+
+    function changeTimestampSort() {
+        commitActiveTabInputs();
+        const data = getProjectNotesData();
+        const tab = data.tabs.find(t => t.id === data.activeTabId);
+        if (!tab) return;
+        const newSort = document.getElementById('tsSortSelect').value;
+        if (newSort === 'custom' && tab.sort === 'chrono') {
+            tab.timestamps.sort((a, b) => (timeToSeconds(a.time) || 0) - (timeToSeconds(b.time) || 0));
+        }
+        tab.sort = newSort;
+        saveProjectNotesData(data);
+        renderTimestamps();
+    }
+
+    function formatTimestampInput(input) {
+        const digits = input.value.replace(/\D/g, '').slice(0, 6);
+        let parts;
+        if (digits.length > 4) parts = [digits.slice(0, digits.length - 4), digits.slice(-4, -2), digits.slice(-2)];
+        else if (digits.length > 2) parts = [digits.slice(0, -2), digits.slice(-2)];
+        else parts = [digits];
+        input.value = parts.join(':');
+    }
+
+    function timeToSeconds(str) {
+        if (!str || typeof str !== 'string') return null;
+        const parts = str.trim().split(':').map(n => parseInt(n, 10));
+        if (parts.length === 0 || parts.some(isNaN)) return null;
+        return parts.reduce((acc, val) => acc * 60 + val, 0);
+    }
+
+    function secondsToTimestamp(totalSeconds) {
+        if (totalSeconds === null || isNaN(totalSeconds) || totalSeconds < 0) return null;
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+        const secStr = String(seconds).padStart(2, '0');
+
+        if (hours > 0) {
+            return `${hours}:${String(minutes).padStart(2, '0')}:${secStr}`;
+        }
+        return `${minutes}:${secStr}`;
+    }
+
+    function normalizeTimeInput(input) {
+        if (!input || !input.value.trim()) return;
+        const sec = timeToSeconds(input.value);
+        if (sec !== null) {
+            input.value = secondsToTimestamp(sec);
+        }
+    }
+
+    function addTimestamp() {
+        commitActiveTabInputs();
+        const timeInput = document.getElementById('tsTimeInput');
+        const noteInput = document.getElementById('tsNoteInput');
+        const rawTime = timeInput.value.trim();
+        const note = noteInput.value.trim();
+        const sec = timeToSeconds(rawTime);
+        if (!rawTime || sec === null) { logStatus('Enter a timestamp like 12:34 or 1:02:34.', 'warn'); return; }
+        const time = secondsToTimestamp(sec);
+
+        const data = getProjectNotesData();
+        const tab = data.tabs.find(t => t.id === data.activeTabId);
+        if (!tab) return;
+        tab.timestamps = tab.timestamps || [];
+        tab.timestamps.push({ id: Date.now().toString(36) + Math.random().toString(36).substring(2, 6), time, note });
+        saveProjectNotesData(data);
+        timeInput.value = ''; noteInput.value = '';
+        renderTimestamps();
+    }
+
+    function removeTimestamp(id) {
+        const data = getProjectNotesData();
+        const tab = data.tabs.find(t => t.id === data.activeTabId);
+        if (!tab) return;
+        tab.timestamps = (tab.timestamps || []).filter(t => t.id !== id);
+        saveProjectNotesData(data);
+        renderTimestamps();
+    }
+
+    function openTimestamp(time) {
+        const tab = getActiveTab();
+        const sourceUrl = (tab.sourceUrl || '').trim();
+        if (!sourceUrl) return;
+        const seconds = timeToSeconds(time);
+        const sep = sourceUrl.includes('?') ? '&' : '?';
+        require('electron').shell.openExternal(`${sourceUrl}${sep}t=${seconds}s`);
+    }
+
+    function renderTimestamps() {
+        const container = document.getElementById('timestampList');
+        if (!container) return;
+        const data = getProjectNotesData();
+        const tab = data.tabs.find(t => t.id === data.activeTabId);
+        if (!tab) return;
+
+        let timestamps = [...(tab.timestamps || [])];
+        const isCustom = tab.sort === 'custom';
+
+        if (!isCustom) {
+            timestamps.sort((a, b) => (timeToSeconds(a.time) || 0) - (timeToSeconds(b.time) || 0));
+        }
+
+        const hasSource = !!(tab.sourceUrl || '').trim();
+        if (timestamps.length === 0) {
+            container.innerHTML = '<div style="font-size: 11px; color: #555; padding: 6px 0;">No timestamps yet.</div>';
+            return;
+        }
+
+        container.innerHTML = '';
+        timestamps.forEach(t => {
+            const item = document.createElement('div');
+            item.className = 'ts-item';
+            const displayTime = secondsToTimestamp(timeToSeconds(t.time)) || t.time;
+
+            if (isCustom) {
+                item.setAttribute('draggable', 'true');
+                item.style.cursor = 'grab';
+                item.addEventListener('dragstart', (e) => {
+                    e.stopPropagation();
+                    dragSourceType = 'timestamp';
+                    dragSourceId = t.id;
+                });
+                item.addEventListener('dragover', (e) => {
+                    if (dragSourceType === 'timestamp') handleDragOverIndicator(e, item, false);
+                });
+                item.addEventListener('dragleave', (e) => {
+                    if (dragSourceType === 'timestamp') {
+                        e.stopPropagation();
+                        item.classList.remove('drag-top', 'drag-bottom', 'drag-over');
+                    }
+                });
+                item.addEventListener('drop', (e) => {
+                    if (dragSourceType === 'timestamp') {
+                        processDropAction(e, item, tab.timestamps, t.id,
+                            () => saveProjectNotesData(data),
+                            () => renderTimestamps()
+                        );
+                    }
+                });
+            } else {
+                item.style.cursor = 'default';
+            }
+
+            item.innerHTML = `
+                <span style="font-size: 12px; display: flex; align-items: center;">
+                    ${isCustom ? '<span style="color:#555; margin-right: 8px; font-size: 10px; user-select: none;">⋮⋮</span>' : ''}
+                    ${hasSource ? `<a href="#" onclick="openTimestamp('${escapeHtml(displayTime)}'); return false;" style="color: #aec6cf; text-decoration: none; font-weight: bold;">${escapeHtml(displayTime)}</a>` : `<span style="color: #888; font-weight: bold;">${escapeHtml(displayTime)}</span>`}
+                    <span style="color: #ccc; margin-left: 8px;">${escapeHtml(t.note)}</span>
+                </span>
+                <button class="icon-btn" style="padding: 2px 6px; font-size: 11px; background: transparent; border: none; color: #888;" onclick="removeTimestamp('${t.id}')" title="Remove">&#10005;</button>
+            `;
+            container.appendChild(item);
+        });
+    }
+
+    // --- HOTLINKS ---
+    let hotlinks = JSON.parse(localStorage.getItem('md_hotlinks') || '[]');
+
+    function saveHotlinks() { localStorage.setItem('md_hotlinks', JSON.stringify(hotlinks)); }
+
+    function addHotlink() {
+        const urlInput = document.getElementById('hotlinkUrlInput');
+        const labelInput = document.getElementById('hotlinkLabelInput');
+        let url = urlInput.value.trim();
+        if (!url) return;
+        if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+        const label = labelInput.value.trim() || url.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+        hotlinks.unshift({ id: Date.now().toString(36), label, url });
+        saveHotlinks();
+        urlInput.value = '';
+        labelInput.value = '';
+        renderHotlinks();
+    }
+
+    function removeHotlink(id) {
+        hotlinks = hotlinks.filter(h => h.id !== id);
+        saveHotlinks();
+        renderHotlinks();
+    }
+
+    function openHotlink(url) { require('electron').shell.openExternal(url); }
+
+    function renderHotlinks() {
+        const container = document.getElementById('hotlinksList');
+        if (!container) return;
+        if (hotlinks.length === 0) {
+            container.innerHTML = '<div style="font-size: 11px; color: #555;">No hotlinks saved yet.</div>';
+            return;
+        }
+        container.innerHTML = hotlinks.map(h => `
+            <div style="display: flex; align-items: center; justify-content: space-between; background: #111; border: 1px solid #222; border-radius: 6px; padding: 8px 12px;">
+                <a href="#" onclick="openHotlink('${escapeHtml(h.url).replace(/'/g, "\\'")}'); return false;" style="color: #aec6cf; text-decoration: none; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; margin-right: 10px;" title="${escapeHtml(h.url)}">${escapeHtml(h.label)}</a>
+                <button class="icon-btn" style="padding: 2px 6px; font-size: 11px; background: transparent; border: none; color: #888;" onclick="removeHotlink('${h.id}')" title="Remove">&#10005;</button>
+            </div>
+        `).join('');
+    }
+    renderHotlinks();
 
     // --- MEDIA LOGS ENGINE ---
     let logSlotsRaw = JSON.parse(localStorage.getItem('md_log_slots'));
@@ -769,7 +1325,6 @@
                 logsData[newName] = logsData[slotToRename];
                 delete logsData[slotToRename];
             }
-            
             saveLogs();
             renderLogs();
         }
@@ -781,6 +1336,16 @@
             try { fs.unlinkSync(logsData[platform].img); } catch(e) {}
         }
         logsData[platform] = { img: '', date: 'Never' };
+        saveLogs(); renderLogs();
+    }
+
+    function clearAllLogs() {
+        logSlots.forEach(platform => {
+            if (logsData[platform] && logsData[platform].img) {
+                try { fs.unlinkSync(logsData[platform].img); } catch(e) {}
+            }
+            logsData[platform] = { img: '', date: 'Never' };
+        });
         saveLogs(); renderLogs();
     }
 
@@ -800,11 +1365,9 @@
     }
 
     function saveLogImage(platform, file) {
-        // --- NEW PERSISTENT PATH ---
         const logsDir = path.join(require('os').homedir(), 'AppData', 'Roaming', 'MediaManagerLogs');
         if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
 
-        // Cleanup old image cache
         if (logsData[platform] && logsData[platform].img && fs.existsSync(logsData[platform].img)) {
             try { fs.unlinkSync(logsData[platform].img); } catch(err) {}
         }
@@ -869,7 +1432,6 @@
             imgBox.className = "log-img-box";
             imgBox.tabIndex = 0; 
             
-            // MAGNETIC FOCUS
             card.addEventListener('click', () => imgBox.focus());
 
             if (data.img && fs.existsSync(data.img)) {
@@ -898,7 +1460,6 @@
                 }
             });
 
-            // NATIVE ELECTRON CLIPBOARD INTERCEPT
             imgBox.addEventListener('keydown', (e) => {
                 if (e.ctrlKey && e.key.toLowerCase() === 'v') {
                     e.preventDefault(); e.stopPropagation();
@@ -906,8 +1467,6 @@
                     
                     if (!image.isEmpty()) {
                         const buffer = image.toPNG();
-                        
-                        // --- NEW PERSISTENT PATH ---
                         const logsDir = path.join(require('os').homedir(), 'AppData', 'Roaming', 'MediaManagerLogs');
                         if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
                         
@@ -950,7 +1509,7 @@
         });
     }
 
-    // --- AUTO-UPDATE YT-DLP ON LAUNCH ---
+    // --- AUTO-UPDATE ENGINES ---
     function autoUpdateYtDlp() {
         const ytdlp = getBinary('yt-dlp');
         if (fs.existsSync(ytdlp)) {
@@ -966,17 +1525,8 @@
             proc.on('error', err => logStatus(`yt-dlp update check failed to run: ${err.message}`, "warn"));
         }
     }
-    // Deferred rather than called immediately - spawning an external .exe right as the
-    // window is trying to paint/attach listeners is a plausible source of startup input
-    // lag, especially since a freshly-launched, unrecognized binary can get held up by
-    // antivirus scanning on first touch. This check isn't time-critical, so pushing it
-    // back costs nothing.
     setTimeout(autoUpdateYtDlp, 1500);
 
-    // --- AUTO-UPDATE GALLERY-DL ON LAUNCH ---
-    // gallery-dl.exe previously had no update path at all, so it could stay on
-    // whatever build was bundled when the app was packaged - more likely than
-    // yt-dlp (which self-updates above) to miss newer Chrome/Opera cookie fixes.
     function autoUpdateGalleryDl() {
         const gallerydl = getBinary('gallery-dl');
         if (fs.existsSync(gallerydl)) {
@@ -992,8 +1542,6 @@
             proc.on('error', err => logStatus(`gallery-dl update check failed to run: ${err.message}`, "warn"));
         }
     }
-    // Staggered a further 1.5s after yt-dlp's check, not fired in the same tick -
-    // two exe launches at once compounds the same startup contention.
     setTimeout(autoUpdateGalleryDl, 3000);
 
     function forceSyncAllBins() {
@@ -1014,18 +1562,8 @@
         updateGridUI(forceCacheRefresh); 
     }
 
-    // Live update when shifting back to the window
     let lastFocusRefresh = 0;
     window.addEventListener('focus', () => {
-        // Debounced: getFolderStatsCached(..., true) bypasses the cache and walks the
-        // whole folder tree synchronously - for a project with thousands of files that's
-        // a very real, main-thread-blocking amount of work. The window regains OS focus
-        // constantly during normal use (including, it turns out, when a drag from outside
-        // brings it to the foreground), so forcing that full rescan on every single focus
-        // event was blocking long enough to visibly stall drag recognition and general
-        // input responsiveness on large projects. Skipping repeat refreshes within a short
-        // window keeps the "catch changes made while alt-tabbed away" intent without
-        // paying full price on every tab-switch.
         const now = Date.now();
         if (now - lastFocusRefresh < 15000) return;
         lastFocusRefresh = now;
@@ -1049,7 +1587,7 @@
         }
     });
 
-    // --- RIGHT CLICK PASTE ON TEXTAREA ENGINE ---
+    // --- CONTEXT MENU PASTE ---
     const linksBox = document.getElementById('links');
     const textMenu = document.getElementById('textContextMenu');
 
@@ -1080,20 +1618,6 @@
     }
 
     // --- HARDENED DRAG & DROP EVENT BLOCKER ---
-    // NOTE (diagnosing link-drag lag): Chromium also reports "Files" in dataTransfer.types
-    // for a plain link drag (its "DownloadURL" virtual-shortcut format - the same mechanism
-    // that lets you drag a browser link to the desktop and get a .url file). The dragover
-    // check below used to accept on "Files" alone, which doesn't distinguish a real local
-    // file from a link wearing a virtual-file costume - and eagerly accepting that virtual
-    // file on every dragover tick while hovering is the leading suspect for the multi-second
-    // hover lag on link drags specifically (Chromium/Windows resolving the virtual file's
-    // content against the source browser). Requiring the ABSENCE of link-ish text formats
-    // makes this only fire for genuine local files. The 'drop' handler below is exempted for
-    // 'links' specifically so its own handler (below) can own preventing default there directly -
-    // that handler must call e.preventDefault() itself, which it previously didn't (that gap was
-    // the actual cause of a since-fixed regression: X/image link drops briefly started opening a
-    // popup instead of just capturing the link, because narrowing this check removed the only
-    // thing that had accidentally been blocking it before).
     document.addEventListener('dragover', (e) => {
         const types = e.dataTransfer && e.dataTransfer.types;
         if (!types) return;
@@ -1109,17 +1633,22 @@
         }
     });
 
-    // --- MANUAL TEXTAREA DROP EXTRACTOR ---
     linksBox.addEventListener('dragover', (e) => { e.preventDefault(); linksBox.classList.add('hover'); });
     linksBox.addEventListener('dragleave', () => { linksBox.classList.remove('hover'); });
     linksBox.addEventListener('drop', (e) => {
-        e.preventDefault(); // must call this here now - see note above; this handler is exempted
-        // from the document-level catch-all below, so it's the only thing standing between a
-        // dropped link and Electron's default "navigate to it" behavior for this specific target.
+        e.preventDefault();
         linksBox.classList.remove('hover');
         const droppedText = e.dataTransfer.getData('text/plain') || e.dataTransfer.getData('text/uri-list');
         if (droppedText) linksBox.value = droppedText;
     });
+
+    function updateDownloadModeUI(clicked) {
+        if (clicked === 'audio' && document.getElementById('audioOnlyToggle').checked) {
+            document.getElementById('videoOnlyToggle').checked = false;
+        } else if (clicked === 'video' && document.getElementById('videoOnlyToggle').checked) {
+            document.getElementById('audioOnlyToggle').checked = false;
+        }
+    }
 
     // --- SETTINGS LOGIC ---
     function saveSettings() {
@@ -1133,9 +1662,11 @@
             focusExp: document.getElementById('focusExplorerToggle').checked,
             syncLimitFiles: document.getElementById('syncLimitFiles').value,
             syncLimitMB: document.getElementById('syncLimitMB').value,
-            // never persist the "__overridden__" sentinel - fall back to the real value underneath it
             browser: browserEl.value === '__overridden__' ? (browserEl.dataset.realValue || 'chrome') : browserEl.value,
-            manualCookiePath: document.getElementById('manualCookieFileName').dataset.path || ''
+            manualCookiePath: document.getElementById('manualCookieFileName').dataset.path || '',
+            videoQuality: document.getElementById('videoQualitySelect').value,
+            audioOnly: document.getElementById('audioOnlyToggle').checked,
+            videoOnly: document.getElementById('videoOnlyToggle').checked
         };
         localStorage.setItem('md_settings', JSON.stringify(settings));
     }
@@ -1147,10 +1678,6 @@
         el.title = p || '';
     }
 
-    // Greys out the browser dropdown and swaps its displayed text to "(Overridden by Cookie File)"
-    // whenever a manual cookie file is active, since the dropdown does nothing in that state.
-    // The real underlying browser choice is preserved in data-real-value so it comes back
-    // correctly if the cookie file is cleared later.
     function updateBrowserOverrideUI() {
         const sel = document.getElementById('browserSelect');
         const isOverridden = !!(document.getElementById('manualCookieFileName').dataset.path || '').trim();
@@ -1160,19 +1687,13 @@
             sel.disabled = true;
         } else {
             sel.disabled = false;
-            // Only restore from dataset.realValue if we actually captured one this session
-            // (i.e. the user turned an override off at runtime). On a fresh page load with
-            // no override active, dataset.realValue was never set - falling back to 'chrome'
-            // here would silently overwrite the browser value that loadSettings() just set
-            // from the saved settings one line earlier. Leaving sel.value untouched in that
-            // case lets the loaded value stand.
             if (sel.dataset.realValue) sel.value = sel.dataset.realValue;
         }
     }
 
     function handleManualCookieFile(event) {
         const file = event.target.files[0];
-        event.target.value = ''; // reset so re-selecting the same file still fires change
+        event.target.value = '';
         if (!file) return;
         let p = "";
         try { const { webUtils } = require('electron'); if (webUtils && webUtils.getPathForFile) p = webUtils.getPathForFile(file); } catch(e) {}
@@ -1194,7 +1715,7 @@
         const saved = JSON.parse(localStorage.getItem('md_settings'));
         if (saved) {
             document.getElementById('alwaysOnTopToggle').checked = saved.alwaysOnTop !== undefined ? saved.alwaysOnTop : false;
-            document.getElementById('isolateToggle').checked = saved.isolate;
+            document.getElementById('isolateToggle').checked = saved.isolate !== undefined ? saved.isolate : false;
             document.getElementById('autoOutputToggle').checked = saved.autoOutput !== undefined ? saved.autoOutput : true;
             document.getElementById('copyFilesToggle').checked = saved.copyFiles !== undefined ? saved.copyFiles : false;
             document.getElementById('autoDeleteZipToggle').checked = saved.autoDelZip !== undefined ? saved.autoDelZip : true;
@@ -1204,8 +1725,13 @@
             document.getElementById('browserSelect').value = saved.browser || 'chrome';
             updateManualCookieDisplay(saved.manualCookiePath || '');
             updateBrowserOverrideUI();
+            
+            document.getElementById('videoQualitySelect').value = saved.videoQuality || 'best';
+            document.getElementById('audioOnlyToggle').checked = !!saved.audioOnly;
+            document.getElementById('videoOnlyToggle').checked = !!saved.videoOnly;
         } else {
             document.getElementById('alwaysOnTopToggle').checked = false;
+            document.getElementById('isolateToggle').checked = false;
             document.getElementById('autoOutputToggle').checked = true;
             document.getElementById('copyFilesToggle').checked = false;
             document.getElementById('autoDeleteZipToggle').checked = true;
@@ -1215,7 +1741,12 @@
             document.getElementById('browserSelect').value = 'chrome';
             updateManualCookieDisplay('');
             updateBrowserOverrideUI();
+            
+            document.getElementById('videoQualitySelect').value = 'best';
+            document.getElementById('audioOnlyToggle').checked = false;
+            document.getElementById('videoOnlyToggle').checked = false;
         }
+        updateIsolateQuickUI();
         applyAlwaysOnTop();
     }
 
@@ -1333,6 +1864,9 @@
             else if (pendingAction === 'removeLog') {
                 removeLogSlot(pendingData);
             }
+            else if (pendingAction === 'deleteVideoTab') {
+                deleteTimestampTab(pendingData);
+            }
         } catch(e) {
             logStatus(`Action failed: ${e.message}`, "error");
         }
@@ -1373,7 +1907,10 @@
         }
 
         const sortMode = document.getElementById('favSort').value;
-        let sortedFavs = [...favorites].map(fav => { return { ...fav, stats: getFolderStatsCached(fav.path, forceRefresh) }; });
+        let sortedFavs = [...favorites].map(fav => {
+            const shouldForce = forceRefresh === true || forceRefresh === fav.path;
+            return { ...fav, stats: getFolderStatsCached(fav.path, shouldForce) };
+        });
 
         if (sortMode === 'newest') sortedFavs.sort((a, b) => b.stats.time - a.stats.time);
         if (sortMode === 'oldest') sortedFavs.sort((a, b) => a.stats.time - b.stats.time);
@@ -1462,6 +1999,7 @@
     }
     
     function resetToSetup() {
+        activeProjectFolder = "";
         document.getElementById('projectSelectionSection').classList.add('hidden');
         document.getElementById('setupSection').classList.remove('hidden');
         toggleInput(false);
@@ -1558,6 +2096,7 @@
     function resetToProjects() {
         document.getElementById('workspaceSection').classList.add('hidden');
         document.getElementById('projectSearch').value = "";
+        activeProjectFolder = "";
         toggleInput(false);
         showLoading(loadProjects, "SCANNING PROJECTS...");
     }
@@ -1566,7 +2105,6 @@
         activeProjectFolder = path.join(parentFolder, projName);
         if (!fs.existsSync(activeProjectFolder)) fs.mkdirSync(activeProjectFolder, { recursive: true });
 
-        // LOAD SAVED ORDER FOR THIS PROJECT BEFORE SYNCING
         subfolders = JSON.parse(localStorage.getItem('order_' + activeProjectFolder)) || [];
 
         document.getElementById('projectSelectionSection').classList.add('hidden');
@@ -1622,7 +2160,6 @@
         if (subfolders.length === 0) return;
 
         const sortMode = document.getElementById('folderSort').value;
-        
         let enrichedFolders = subfolders.map(f => {
             return { name: f, stats: getFolderStatsCached(path.join(activeProjectFolder, f), forceRefresh) };
         });
@@ -1641,7 +2178,6 @@
         });
         
         let sortedPaths = Array.from(allPaths);
-        
         if (sortMode !== 'custom') {
             sortedPaths.sort((a, b) => {
                 const statA = getFolderStatsCached(path.join(activeProjectFolder, a));
@@ -1656,7 +2192,6 @@
             });
         }
         
-        // Populate Tree Map
         sortedPaths.forEach(f => {
             const parts = f.split('/');
             if (parts.length === 1) {
@@ -1702,7 +2237,6 @@
             wrapper.appendChild(btn);
 
             const hasChildren = childrenMap[name] && childrenMap[name].length > 0;
-            
             if (hasChildren) {
                 const dropBtn = document.createElement('button');
                 dropBtn.className = "icon-btn"; 
@@ -1748,9 +2282,7 @@
                 if (openNestedFolders.has(name)) nestedDiv.classList.add('open');
                 
                 let childrenArray = childrenMap[name];
-                if (sortMode !== 'custom') {
-                    // Pre-sorted by the logic above
-                } else {
+                if (sortMode === 'custom') {
                     childrenArray.sort((a, b) => subfolders.indexOf(a) - subfolders.indexOf(b)); 
                 }
 
@@ -1764,7 +2296,6 @@
         rootFolders.forEach(name => {
             const rootContainer = document.createElement('div');
             rootContainer.className = "folder-group";
-            
             buildNode(name, 0, rootContainer);
             grid.appendChild(rootContainer);
         });
@@ -1786,7 +2317,6 @@
     const fileInput = document.getElementById('hiddenFileInput');
 
     dropZone.addEventListener('click', () => fileInput.click());
-    
     fileInput.addEventListener('change', function() {
         if (this.files[0]) stageFile(this.files[0]);
     });
@@ -1800,15 +2330,46 @@
 
     function getBinary(name) { return path.join(__dirname, 'bin', `${name}.exe`); }
 
-    // Opera GX keeps its own profile folder that yt-dlp/gallery-dl's "opera" keyword
-    // never looks at (it only checks regular Opera's "Opera Stable" folder). Point it
-    // at the real GX profile directly using the BROWSER:PROFILE_PATH syntax both tools support.
     function resolveBrowserArg(value) {
         if (value === 'opera-gx') {
             const gxProfile = path.join(require('os').homedir(), 'AppData', 'Roaming', 'Opera Software', 'Opera GX Stable');
             return `opera:${gxProfile}`;
         }
         return value;
+    }
+
+    function getVideoDownloadArgs(preferH264 = true) {
+        const isAudioOnly = document.getElementById('audioOnlyToggle').checked;
+        const isVideoOnly = document.getElementById('videoOnlyToggle').checked;
+        const quality = document.getElementById('videoQualitySelect').value;
+
+        if (isAudioOnly) {
+            return ['-x', '--audio-format', 'mp3', '--audio-quality', '0'];
+        }
+
+        let vFormat = 'bv*';
+        if (quality === 'best' && preferH264) vFormat = 'bv*[vcodec^=avc]';
+        else if (quality === '4k') vFormat = 'bv*[height<=2160]';
+        else if (quality === '2k') vFormat = 'bv*[height<=1440]';
+        else if (quality === '1080p') vFormat = 'bv*[height<=1080]';
+        else if (quality === '720p') vFormat = 'bv*[height<=720]';
+        else if (quality === '480p') vFormat = 'bv*[height<=480]';
+        else if (quality === '360p') vFormat = 'bv*[height<=360]';
+        else if (quality === '240p') vFormat = 'bv*[height<=240]';
+        else if (quality === '144p') vFormat = 'bv*[height<=144]';
+        else if (quality === 'worst') vFormat = 'wv*';
+
+        if (isVideoOnly) {
+            return ['-f', `${vFormat}/w`, '--merge-output-format', 'mp4'];
+        } else {
+            let formatSelector = `${vFormat}+ba/b`;
+            if (quality === 'best' && preferH264) {
+                formatSelector = `bv*[vcodec^=avc]+ba[acodec^=mp4a]/bv*+ba/b`;
+            } else if (quality === 'worst') {
+                formatSelector = `wv*+wa/w`;
+            }
+            return ['-f', formatSelector, '--merge-output-format', 'mp4'];
+        }
     }
 
     function attachStreamHandlers(proc, isGallery = false) {
@@ -1825,9 +2386,6 @@
         proc.stderr.on('data', d => {
             const errText = d.toString().trim();
             if (!errText) return;
-            // Show everything by default and only suppress known-noisy lines -
-            // previously this required the literal word "error", which meant most
-            // cookie/browser WARNING messages from yt-dlp/gallery-dl never reached the log.
             if (errText.includes('JavaScript runtime') || errText.includes('No video formats found') || errText.includes('No video could be found')) return;
             logStatus(`Warning: ${errText}`, "warn");
         });
@@ -1849,11 +2407,9 @@
             let customName = nameBox.value.trim();
             setProgress(0);
 
-            // 1. Local File Priority Engine
             if (stagedFile) {
                 logStatus(`Processing file to [${path.basename(targetDir)}]...`);
                 if (stagedFile.toLowerCase().endsWith('.zip')) {
-                    
                     let psCmd = `Expand-Archive -LiteralPath '${stagedFile}' -DestinationPath '${targetDir}' -Force`;
                     if (autoDelZip) psCmd += `; Remove-Item -LiteralPath '${stagedFile}' -Force`;
 
@@ -1867,7 +2423,7 @@
                         logStatus(`ZIP Extracted Successfully.`, "success");
                         setProgress(100);
                         if (autoDelZip) logStatus(`Cleaned up original ZIP file.`, "warn");
-                        if (isAbsolute) renderFavorites(true); else syncWorkspace(true); 
+                        if (isAbsolute) renderFavorites(targetDir); else syncWorkspace(true); 
                     });
                 } else {
                     const dest = path.join(targetDir, path.basename(stagedFile));
@@ -1880,7 +2436,7 @@
                         logStatus(`File copied successfully.`, "success");
                     }
                     setProgress(100);
-                    if (isAbsolute) renderFavorites(true); else syncWorkspace(true); 
+                    if (isAbsolute) renderFavorites(targetDir); else syncWorkspace(true); 
                 }
                 
                 stagedFile = ""; 
@@ -1895,7 +2451,6 @@
                 return;
             }
 
-            // 2. Web Engine
             let cleanUrl = rawUrl;
             let index = null;
             let isIsolated = document.getElementById('isolateToggle').checked;
@@ -1934,13 +2489,13 @@
             const gallerydl = getBinary('gallery-dl');
 
             if (cleanUrl.includes('youtube.com') || cleanUrl.includes('youtu.be')) {
-                const proc = spawn(ytdlp, ['--no-playlist', '--ignore-errors', '-f', 'bestvideo+bestaudio/best', '--merge-output-format', 'mp4', '-o', path.join(targetDir, videoFormat), cleanUrl]);
+                const proc = spawn(ytdlp, ['--no-playlist', '--ignore-errors', ...getVideoDownloadArgs(true), '-o', path.join(targetDir, videoFormat), cleanUrl]);
                 attachStreamHandlers(proc, false);
-                proc.on('close', code => { if(code === 0) logStatus(`Download complete!`, "success"); setProgress(100); if (isAbsolute) renderFavorites(true); else syncWorkspace(true); });
+                proc.on('close', code => { if(code === 0) logStatus(`Download complete!`, "success"); setProgress(100); if (isAbsolute) renderFavorites(targetDir); else syncWorkspace(true); });
             } else if (cleanUrl.includes('tiktok.com')) {
-                const proc = spawn(ytdlp, ['--user-agent', 'abc', '--no-playlist', '--ignore-errors', '-f', 'bestvideo+bestaudio/best', '--merge-output-format', 'mp4', '-o', path.join(targetDir, videoFormat), cleanUrl]);
+                const proc = spawn(ytdlp, ['--user-agent', 'abc', '--no-playlist', '--ignore-errors', ...getVideoDownloadArgs(false), '-o', path.join(targetDir, videoFormat), cleanUrl]);
                 attachStreamHandlers(proc, false);
-                proc.on('close', code => { if(code === 0) logStatus(`TikTok Download complete!`, "success"); setProgress(100); if (isAbsolute) renderFavorites(true); else syncWorkspace(true); });
+                proc.on('close', code => { if(code === 0) logStatus(`TikTok Download complete!`, "success"); setProgress(100); if (isAbsolute) renderFavorites(targetDir); else syncWorkspace(true); });
             } else {
                 if (index && isIsolated) {
                     const proc = spawn(gallerydl, ['--range', index, ...cookieArgs, '-D', targetDir, '-f', `${imgFormat}.{extension}`, cleanUrl]);
@@ -1948,10 +2503,10 @@
                     proc.on('close', code => {
                         if (code === 0) logStatus(`Isolated media saved.`, "success");
                         else logStatus(`gallery-dl exited with code ${code} - nothing was saved. See the log above for why.`, "error");
-                        setProgress(100); if (isAbsolute) renderFavorites(true); else syncWorkspace(true);
+                        setProgress(100); if (isAbsolute) renderFavorites(targetDir); else syncWorkspace(true);
                     });
                 } else {
-                    const proc = spawn(ytdlp, [...cookieArgs, '--ignore-errors', '-f', 'bestvideo+bestaudio/best', '--merge-output-format', 'mp4', '-o', path.join(targetDir, videoFormat), cleanUrl]);
+                    const proc = spawn(ytdlp, [...cookieArgs, '--ignore-errors', ...getVideoDownloadArgs(true), '-o', path.join(targetDir, videoFormat), cleanUrl]);
                     attachStreamHandlers(proc, false);
                     proc.on('close', () => {
                         const gProc = spawn(gallerydl, [...cookieArgs, '--filter', "extension in ['jpg','jpeg','png','webp','gif']", '-D', targetDir, '-f', `${imgFormat}.{extension}`, cleanUrl]);
@@ -1959,7 +2514,7 @@
                         gProc.on('close', code => {
                             if (code === 0) logStatus(`Media sync complete.`, "success");
                             else logStatus(`gallery-dl exited with code ${code} - image sync may have failed. See the log above for why.`, "error");
-                            setProgress(100); if (isAbsolute) renderFavorites(true); else syncWorkspace(true);
+                            setProgress(100); if (isAbsolute) renderFavorites(targetDir); else syncWorkspace(true);
                         });
                     });
                 }
