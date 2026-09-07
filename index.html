@@ -358,6 +358,8 @@
                     <span style="color: #fff; font-weight: bold;">Contact / Bugs / Requests:</span><br>
                     IG: @boomb.i_<br>
                     Email: boomb.ibusiness@gmail.com
+                    <br><br>
+                    <button type="button" onclick="document.getElementById('appNotesModal').classList.remove('hidden')" style="background: transparent; border: 1px solid #e5c07b; color: #e5c07b; padding: 6px 16px; border-radius: 6px; font-size: 11px; font-weight: bold; cursor: pointer; text-transform: uppercase; letter-spacing: 1px;">📌 Notes</button>
                 </div>
             </div>
         </div>
@@ -365,11 +367,31 @@
     </div>
 </div>
 
+<div id="appNotesModal" class="settings-modal hidden" style="z-index: 400;">
+    <div class="settings-content">
+        <h3>Notes</h3>
+        <div style="font-size: 12px; color: #aaa; line-height: 1.8; text-align: left;">
+            <span style="color: #e5c07b; font-weight: bold;">Note:</span> TikTok downloads can occasionally be inconsistent due to anti-scraping systems. If a link fails, simply retry it. If it fails consistently, the best fix is to clear your browser's TikTok cookies and log back in (and re-export a fresh cookies.txt file if you use the manual import option).
+            <br><br>
+            <span style="color: #e5c07b; font-weight: bold;">Note:</span> MediaManager auto-updates its yt-dlp and gallery-dl engines every time it opens. If YouTube downloads suddenly start failing app-wide (e.g. an HTTP 403 error), it's almost always a temporary break on YouTube's end, not this app - this happens periodically to every yt-dlp-based tool. Relaunching in a day or two, once a fix ships upstream, usually resolves it.
+            <br><br>
+            <span style="color: #e5c07b; font-weight: bold;">Note:</span> H.264 isn't capped at 1080p as a codec - but YouTube itself typically only serves native H.264 up to 1080p, reserving VP9/AV1 for 1440p/4K. Picking 4K or 2K still tries H.264 first, but will most likely fall back to VP9/AV1 for that video, since that's usually all YouTube offers at those resolutions. If AE compatibility matters more than resolution, 1080p or below is the safer pick.
+        </div>
+        <button onclick="document.getElementById('appNotesModal').classList.add('hidden')" style="width: 100%; margin-top: 25px;">Close</button>
+    </div>
+</div>
+
 <div id="cookieHelpModal" class="settings-modal hidden" style="z-index: 400;">
     <div class="settings-content">
         <h3>Manual Cookie File</h3>
         <div style="font-size: 12px; color: #aaa; line-height: 1.8; text-align: left;">
-            Export active browser cookies via the "Get cookies.txt LOCALLY" extension and select the file in settings.
+            If your browser keeps failing to supply cookies automatically (common on newer Chrome versions), export them by hand instead:
+            <ol style="padding-left: 18px; margin: 14px 0;">
+                <li style="margin-bottom: 10px;">Install the <a href="#" onclick="require('electron').shell.openExternal('https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc'); return false;" style="color: #aec6cf; text-decoration: none;">"Get cookies.txt LOCALLY"</a> Chrome extension.</li>
+                <li style="margin-bottom: 10px;">While logged in to the site, click the extension icon and export your active session to a <code>cookies.txt</code> file.</li>
+                <li>Come back here, click <strong>Browse...</strong>, and select that <code>.txt</code> file.</li>
+            </ol>
+            <span style="color: #e5c07b; font-weight: bold;">Note:</span> this file is a one-time snapshot, not a live connection — if the site logs you out or the session expires, you'll need to re-export it.
         </div>
         <button onclick="document.getElementById('cookieHelpModal').classList.add('hidden')" style="width: 100%; margin-top: 25px;">Close</button>
     </div>
@@ -422,7 +444,11 @@
     <div class="settings-content">
         <h3>Which Browser?</h3>
         <div style="font-size: 12px; color: #aaa; line-height: 1.8; text-align: left;">
-            Firefox provides the most reliable saved cookie access without encryption barriers.
+            <strong style="color: #fff;">Firefox is the most reliable pick here.</strong> Since mid-2024, Chrome has used an extra layer of cookie encryption ("App-Bound Encryption") specifically built to stop outside programs — this app included, along with every other yt-dlp-based downloader — from reading its saved cookies. It's an ongoing fight that breaks again periodically even after being patched. Firefox has never added this restriction, so pulling cookies from it stays consistent.
+            <br><br>
+            This isn't advice specific to this app — it's the standard recommendation across the yt-dlp community and other tools built on it, for exactly the same reason.
+            <br><br>
+            Prefer to stick with Chrome or another Chromium browser anyway? The <span style="color: #e5c07b; font-weight: bold;">Manual Cookie File</span> option above is the reliable workaround for when it stops cooperating.
         </div>
         <button onclick="document.getElementById('browserHelpModal').classList.add('hidden')" style="width: 100%; margin-top: 25px;">Close</button>
     </div>
