@@ -2418,6 +2418,164 @@
         proc.on('error', err => logStatus(`Process Error: ${err.message}`, "error"));
     }
 
+    let isRedditBusy = false;
+
+    function fetchImageBuffer(url, redirects = 5) {
+        return new Promise((resolve, reject) => {
+            if (redirects <= 0) return reject(new Error('Too many redirects'));
+            const client = url.startsWith('https') ? require('https') : require('http');
+            const req = client.get(url, {
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                    'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
+                }
+            }, res => {
+                if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+                    res.resume();
+                    const nextUrl = new URL(res.headers.location, url).toString();
+                    if (nextUrl.includes('reddit.com/')) {
+                        return reject(new Error('Redirected to reddit.com HTML wrapper'));
+                    }
+                    return resolve(fetchImageBuffer(nextUrl, redirects - 1));
+                }
+                if (res.statusCode !== 200) {
+                    res.resume();
+                    return reject(new Error(`HTTP ${res.statusCode}`));
+                }
+                const cType = (res.headers['content-type'] || '').toLowerCase();
+                if (cType.includes('text/html')) {
+                    res.resume();
+                    return reject(new Error('Received HTML instead of image'));
+                }
+                const chunks = [];
+                res.on('data', chunk => chunks.push(chunk));
+                res.on('end', () => resolve(Buffer.concat(chunks)));
+            });
+            req.on('error', reject);
+        });
+    }
+
+    function unwrapRedditMediaUrl(raw) {
+        if (!raw) return null;
+        try {
+            const u = new URL(raw);
+            if (u.hostname.includes('reddit.com') && u.pathname.startsWith('/media') && u.searchParams.get('url')) {
+                return u.searchParams.get('url');
+            }
+            if (u.hostname === 'i.redd.it' || u.hostname === 'preview.redd.it') {
+                return raw;
+            }
+        } catch (e) {}
+        return null;
+    }
+
+    function extractRedditImagesFromDumps(tmpDir, stderrText) {
+        const items = [];
+        const seen = new Set();
+        const addUrl = (primary, backup = null) => {
+            if (!primary || seen.has(primary)) return;
+            seen.add(primary);
+            items.push({ primary, backup });
+        };
+
+        const unsupportedMatches = [...(stderrText || '').matchAll(/Unsupported URL:\s*(\S+)/gi)];
+        for (const m of unsupportedMatches) {
+            const unwrapped = unwrapRedditMediaUrl(m[1]);
+            if (unwrapped) addUrl(unwrapped);
+        }
+
+        if (fs.existsSync(tmpDir)) {
+            const files = fs.readdirSync(tmpDir).filter(f => f.endsWith('.dump'));
+            for (const file of files) {
+                try {
+                    const raw = fs.readFileSync(path.join(tmpDir, file), 'utf8');
+                    const parsed = JSON.parse(raw);
+                    const listings = Array.isArray(parsed) ? parsed : [parsed];
+                    for (const listing of listings) {
+                        const children = listing?.data?.children || [];
+                        for (const child of children) {
+                            let post = child?.data;
+                            if (!post) continue;
+                            if (post.crosspost_parent_list && post.crosspost_parent_list.length > 0) {
+                                post = post.crosspost_parent_list[0];
+                            }
+                            if (post.media_metadata) {
+                                const order = post.gallery_data?.items?.map(i => i.media_id) || Object.keys(post.media_metadata);
+                                for (const mediaId of order) {
+                                    const meta = post.media_metadata[mediaId];
+                                    if (!meta || meta.status !== 'valid') continue;
+                                    const backup = (meta.s?.u || meta.s?.gif || '').replace(/&amp;/g, '&') || null;
+                                    let ext = 'jpg';
+                                    if (backup) {
+                                        try {
+                                            const m = new URL(backup).pathname.match(/\.([a-zA-Z0-9]+)$/);
+                                            if (m) ext = m[1].toLowerCase();
+                                        } catch (e) {}
+                                    } else if (meta.m) {
+                                        ext = meta.m.split('/').pop().toLowerCase();
+                                    }
+                                    addUrl(`https://i.redd.it/${mediaId}.${ext}`, backup);
+                                }
+                            }
+                            const direct = unwrapRedditMediaUrl(post.url_overridden_by_dest || post.url);
+                            if (direct) addUrl(direct);
+                        }
+                    }
+                } catch (e) {}
+            }
+        }
+        return items;
+    }
+
+    async function downloadRedditImagesDirect(items, targetDir, customName, postId) {
+        if (items.length > 1) {
+            logStatus(`Found ${items.length} images - downloading gallery (please wait, may take a moment)...`, "warn");
+        }
+        let completed = 0;
+        const concurrency = 3;
+        let currentIndex = 0;
+
+        async function worker() {
+            while (currentIndex < items.length) {
+                const i = currentIndex++;
+                const { primary, backup } = items[i];
+                let buf = null;
+                let usedUrl = primary;
+                try {
+                    buf = await fetchImageBuffer(primary);
+                } catch (e) {
+                    if (backup) {
+                        usedUrl = backup;
+                        buf = await fetchImageBuffer(backup);
+                    } else {
+                        throw e;
+                    }
+                }
+                let ext = 'jpg';
+                try {
+                    const pathname = new URL(usedUrl).pathname;
+                    const m = pathname.match(/\.([a-zA-Z0-9]+)$/);
+                    if (m) ext = m[1].toLowerCase();
+                } catch (e) {}
+                const baseName = customName
+                    ? (items.length === 1 ? customName : `${customName}_${i + 1}`)
+                    : `reddit_${postId}_${i + 1}`;
+                const destPath = path.join(targetDir, `${baseName}.${ext}`);
+                fs.writeFileSync(destPath, buf);
+                completed++;
+                setProgress(Math.round((completed / items.length) * 100));
+                logStatus(destPath);
+            }
+        }
+
+        const workers = [];
+        for (let w = 0; w < Math.min(concurrency, items.length); w++) {
+            workers.push(worker());
+        }
+        await Promise.all(workers);
+        return completed;
+    }
+
     function runDownload(targetSubfolder, isAbsolute = false) {
         try {
             const autoOpen = document.getElementById('autoOutputToggle').checked;
@@ -2522,6 +2680,110 @@
                 const proc = spawn(ytdlp, ['--user-agent', 'abc', '--no-playlist', '--ignore-errors', ...getVideoDownloadArgs(false), '-o', path.join(targetDir, videoFormat), cleanUrl]);
                 attachStreamHandlers(proc, false);
                 proc.on('close', code => { if(code === 0) logStatus(`TikTok Download complete!`, "success"); setProgress(100); if (isAbsolute) renderFavorites(targetDir); else syncWorkspace(true); });
+} else if (cleanUrl.includes('reddit.com') || cleanUrl.includes('redd.it')) {
+                if (isRedditBusy) {
+                    logStatus(`A Reddit download is already in progress - please wait for it to finish.`, "warn");
+                    return;
+                }
+                isRedditBusy = true;
+
+                const galMatch = cleanUrl.match(/reddit\.com\/gallery\/([a-zA-Z0-9]+)/i);
+                if (galMatch) cleanUrl = `https://www.reddit.com/comments/${galMatch[1]}`;
+
+                const postIdMatch = cleanUrl.match(/(?:comments|gallery)\/([a-zA-Z0-9]+)/i);
+                const redditPostId = postIdMatch ? postIdMatch[1] : Date.now().toString(36);
+
+                const directImgUrl = unwrapRedditMediaUrl(cleanUrl);
+                if (directImgUrl) {
+                    downloadRedditImagesDirect([{ primary: directImgUrl, backup: null }], targetDir, customName, redditPostId)
+                        .then(() => {
+                            logStatus(`Media sync complete.`, "success");
+                            setProgress(100);
+                            if (isAbsolute) renderFavorites(targetDir); else syncWorkspace(true);
+                        })
+                        .catch(err => {
+                            logStatus(`Reddit image download failed: ${err.message}`, "error");
+                            setProgress(100);
+                        })
+                        .finally(() => { isRedditBusy = false; });
+                } else {
+                    const tmpDir = path.join(require('os').tmpdir(), `mm_reddit_${Date.now()}`);
+                    fs.mkdirSync(tmpDir, { recursive: true });
+
+                    // Use a disposable copy of manual cookies.txt so yt-dlp doesn't overwrite the user's file
+                    let redditCookieArgs = [...cookieArgs];
+                    if (manualCookiePath && fs.existsSync(manualCookiePath)) {
+                        const tmpCookie = path.join(tmpDir, 'cookies.txt');
+                        try {
+                            fs.copyFileSync(manualCookiePath, tmpCookie);
+                            redditCookieArgs = ['--cookies', tmpCookie];
+                        } catch (e) {}
+                    }
+
+                    let redditStderr = '';
+
+                    const proc = spawn(
+                        ytdlp,
+                        [...redditCookieArgs, '--impersonate', 'chrome', '--ies', 'all,-generic', '--write-pages', '--no-playlist', ...getVideoDownloadArgs(true), '-o', path.join(targetDir, videoFormat), cleanUrl],
+                        { cwd: tmpDir }
+                    );
+
+                    proc.stdout.on('data', d => {
+                        const text = d.toString().trim();
+                        const pMatch = text.match(/\[download\]\s+(\d+\.?\d*)%/);
+                        if (pMatch) setProgress(pMatch[1]);
+                        if (text.includes('[download]') && !text.includes('Destination')) logStatus(text);
+                    });
+                    proc.stderr.on('data', d => {
+                        const errText = d.toString().trim();
+                        if (!errText) return;
+                        redditStderr += errText + '\n';
+                        if (
+                            errText.includes('JavaScript runtime') ||
+                            errText.includes('No video formats found') ||
+                            errText.includes('Falling back on generic') ||
+                            errText.includes('Generic extractor is disabled') ||
+                            errText.includes('Unsupported URL:')
+                        ) return;
+                        logStatus(`Warning: ${escapeHtml(errText)}`, "warn");
+                    });
+                    proc.on('error', err => {
+                        isRedditBusy = false;
+                        logStatus(`Process Error: ${err.message}`, "error");
+                    });
+
+                    proc.on('close', async ytCode => {
+                        try {
+                            if (ytCode === 0) {
+                                logStatus(`Reddit video download complete!`, "success");
+                                setProgress(100);
+                                if (isAbsolute) renderFavorites(targetDir); else syncWorkspace(true);
+                            } else {
+                                let items = extractRedditImagesFromDumps(tmpDir, redditStderr);
+                                if (items.length > 0) {
+                                    if (index && isIsolated && items[parseInt(index, 10) - 1]) {
+                                        items = [items[parseInt(index, 10) - 1]];
+                                    }
+                                    try {
+                                        await downloadRedditImagesDirect(items, targetDir, customName, redditPostId);
+                                        logStatus(`Media sync complete.`, "success");
+                                    } catch (err) {
+                                        logStatus(`Reddit image download failed: ${err.message}`, "error");
+                                    }
+                                } else if (redditStderr.includes('429')) {
+                                    logStatus(`Reddit rate-limited the request (HTTP 429). Wait 2-3 minutes for the cooldown to clear and try again.`, "error");
+                                } else {
+                                    logStatus(`Could not extract media from Reddit link. Check if the post contains downloadable video/images.`, "error");
+                                }
+                                setProgress(100);
+                                if (isAbsolute) renderFavorites(targetDir); else syncWorkspace(true);
+                            }
+                        } finally {
+                            isRedditBusy = false;
+                            try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
+                        }
+                    });
+                }
             } else {
                 if (index && isIsolated) {
                     const proc = spawn(gallerydl, ['--range', index, ...cookieArgs, '-D', targetDir, '-f', `${imgFormat}.{extension}`, cleanUrl]);
