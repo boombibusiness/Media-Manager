@@ -1,0 +1,294 @@
+import { app, BrowserWindow } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { IPC } from '../shared/channels';
+import type { GlobalBin, LogMessageEvent } from '../shared/types';
+import {
+  registerMediaProtocolHandler,
+  registerMediaProtocolScheme,
+} from './protocols';
+import { AppStore } from './services/store';
+import { FileWatcherManager } from './services/watcher';
+import { ProcessRegistry } from './services/process-registry';
+import { DownloaderService } from './services/downloader';
+import { BinaryUpdater } from './services/updater-bins';
+import { scanFolderStats } from './services/scanner';
+import { normalizePathKey, type BinaryLocatorOptions } from './services/paths';
+import { registerStorageIpc } from './ipc/storage.ipc';
+import { registerWorkspaceIpc } from './ipc/workspace.ipc';
+import { registerDownloadIpc } from './ipc/download.ipc';
+import { registerSystemIpc } from './ipc/system.ipc';
+import type { MainContext } from './ipc/context';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// Must be registered before app ready
+registerMediaProtocolScheme();
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+
+let mainWindow: BrowserWindow | null = null;
+const registry = new ProcessRegistry();
+
+function sendToRenderer<T>(channel: string, payload: T): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
+function createLogEvent(
+  message: string,
+  type: LogMessageEvent['type'] = 'normal'
+): LogMessageEvent {
+  return {
+    id: `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    message,
+    type,
+    timestamp: Date.now(),
+  };
+}
+
+async function bootstrap(): Promise<void> {
+  registerMediaProtocolHandler();
+
+  const userDataPath = app.getPath('userData');
+  const dataDir = path.join(userDataPath, 'data');
+  const logsImagesDir = path.join(userDataPath, 'MediaManagerLogs');
+
+  const store = new AppStore(dataDir);
+  await store.init();
+
+  const emitLog = (message: string, type: LogMessageEvent['type'] = 'normal') => {
+    if (
+      message.includes('No supported JavaScript runtime') ||
+      message.includes('No video formats found') ||
+      message.includes('No video could be found in this tweet')
+    ) {
+      return;
+    }
+    sendToRenderer(IPC.EVENT_LOG, createLogEvent(message, type));
+  };
+
+  const emitProgress = (percent: number) => {
+    sendToRenderer(IPC.EVENT_PROGRESS, { percent });
+  };
+
+  const getBinSyncLimits = () => {
+    const s = store.getSettings();
+    return {
+      maxFiles: s.syncLimitFiles || 2000,
+      maxBytes: (s.syncLimitMB || 5000) * 1024 * 1024,
+    };
+  };
+
+  const getBinsWithStats = async (
+    forceRefresh: boolean | string = false
+  ): Promise<GlobalBin[]> => {
+    const bins = store.getBins();
+    const limits = getBinSyncLimits();
+
+    return Promise.all(
+      bins.map(async (bin) => {
+        const shouldForce =
+          forceRefresh === true ||
+          (typeof forceRefresh === 'string' &&
+            normalizePathKey(forceRefresh) === normalizePathKey(bin.path));
+
+        let stats = shouldForce ? undefined : store.getCachedStats(bin.path);
+        if (!stats) {
+          stats = await scanFolderStats(bin.path);
+          store.setCachedStats(bin.path, stats);
+        }
+
+        const syncSkipped = stats.count > limits.maxFiles || stats.size > limits.maxBytes;
+        return { ...bin, stats, syncSkipped };
+      })
+    );
+  };
+
+  const watchers = new FileWatcherManager({
+    onWorkspaceChanged: (wsPath) => {
+      store.invalidateStatsUnder(wsPath);
+      sendToRenderer(IPC.EVENT_WORKSPACE_CHANGED, undefined);
+    },
+    onProjectChanged: (projPath) => {
+      store.invalidateStatsUnder(projPath);
+      sendToRenderer(IPC.EVENT_PROJECT_CHANGED, projPath);
+    },
+    onBinChanged: async (binPath) => {
+      store.invalidateStatsUnder(binPath);
+      const updatedBins = await getBinsWithStats(binPath);
+      sendToRenderer(IPC.EVENT_BINS_CHANGED, updatedBins);
+      await syncWatchersForBins();
+    },
+  });
+
+  const syncWatchersForBins = async () => {
+    const bins = store.getBins();
+    const limits = getBinSyncLimits();
+    await watchers.syncBinWatchers(
+      bins,
+      (p) => store.getCachedStats(p),
+      limits
+    );
+  };
+
+  const binaryOptions: BinaryLocatorOptions = {
+    isPackaged: app.isPackaged,
+    appPath: app.getAppPath(),
+    resourcesPath: process.resourcesPath,
+    userDataPath,
+  };
+
+  const binaryUpdater = new BinaryUpdater(binaryOptions, registry, emitLog);
+
+  const downloader = new DownloaderService(
+    binaryOptions,
+    registry,
+    {
+      onLog: emitLog,
+      onProgress: emitProgress,
+      onTargetUpdated: async (targetDir, isAbsolute) => {
+        store.invalidateStatsUnder(targetDir);
+        if (isAbsolute) {
+          const updatedBins = await getBinsWithStats(targetDir);
+          sendToRenderer(IPC.EVENT_BINS_CHANGED, updatedBins);
+        } else {
+          sendToRenderer(IPC.EVENT_PROJECT_CHANGED, targetDir);
+        }
+      },
+    },
+    () => binaryUpdater.waitForUpdates()
+  );
+
+  const ctx: MainContext = {
+    getMainWindow: () => mainWindow,
+    store,
+    watchers,
+    downloader,
+    registry,
+    logsImagesDir,
+    emitLog,
+    emitProgress,
+    getBinSyncLimits,
+    getBinsWithStats,
+    syncWatchersForBins,
+  };
+
+  registerStorageIpc(ctx);
+  registerWorkspaceIpc(ctx);
+  registerDownloadIpc(ctx);
+  registerSystemIpc(ctx);
+
+  const createWindow = () => {
+    const iconCandidate = path.join(app.getAppPath(), 'icon.png');
+    const preloadPath = path.resolve(__dirname, '../preload/index.cjs');
+
+    const isSmokeTest = process.env.MEDIA_MANAGER_SMOKE_TEST === '1';
+
+    mainWindow = new BrowserWindow({
+      width: 1280,
+      height: 880,
+      minWidth: 950,
+      minHeight: 650,
+      show: !isSmokeTest,
+      backgroundColor: '#050505',
+      title: 'Media Manager',
+      icon: fs.existsSync(iconCandidate) ? iconCandidate : undefined,
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: preloadPath,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      },
+    });
+
+    const settings = store.getSettings();
+    if (settings.alwaysOnTop && !isSmokeTest) {
+      mainWindow.setAlwaysOnTop(true);
+    }
+
+    if (isSmokeTest) {
+      mainWindow.webContents.on('did-fail-load', (_e, code, desc) => {
+        console.error(`SMOKE_TEST_FAIL: did-fail-load ${code} ${desc}`);
+        app.exit(1);
+      });
+      mainWindow.webContents.on('render-process-gone', (_e, details) => {
+        console.error(`SMOKE_TEST_FAIL: render-process-gone ${details.reason}`);
+        app.exit(1);
+      });
+      mainWindow.webContents.on('did-finish-load', async () => {
+        try {
+          const check = await mainWindow!.webContents.executeJavaScript(`
+            (async () => {
+              const hasApi = typeof window.api === 'object' && typeof window.api.init === 'function';
+              const hasNode = typeof window.require !== 'undefined';
+              const title = document.title;
+              await new Promise(r => setTimeout(r, 350));
+              const heading = document.querySelector('h1')?.textContent || '';
+              return { hasApi, hasNode, title, heading };
+            })()
+          `);
+          if (!check.hasApi || check.hasNode || check.heading !== 'MEDIA MANAGER') {
+            console.error('SMOKE_TEST_FAIL:', JSON.stringify(check));
+            app.exit(1);
+            return;
+          }
+          console.log('SMOKE_TEST_OK:', JSON.stringify(check));
+          app.quit();
+        } catch (err) {
+          console.error('SMOKE_TEST_FAIL:', err);
+          app.exit(1);
+        }
+      });
+    }
+
+    const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+    if (devServerUrl) {
+      mainWindow.loadURL(devServerUrl);
+    } else {
+      mainWindow.loadFile(path.resolve(app.getAppPath(), 'dist-renderer/index.html'));
+    }
+
+    mainWindow.on('closed', () => {
+      mainWindow = null;
+    });
+  };
+
+  createWindow();
+  if (process.env.MEDIA_MANAGER_SMOKE_TEST !== '1') {
+    binaryUpdater.scheduleStartupUpdates();
+  }
+
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+
+  app.on('before-quit', () => {
+    registry.killAll();
+    watchers.closeAll().catch(() => {});
+    store.flushStatsCache().catch(() => {});
+  });
+}
+
+app.whenReady().then(bootstrap);
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
