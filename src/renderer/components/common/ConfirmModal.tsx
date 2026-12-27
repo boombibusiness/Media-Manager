@@ -1,9 +1,19 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { AlertTriangle, HelpCircle } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 
 export const ConfirmModal: React.FC = () => {
   const confirmModal = useAppStore((s) => s.confirmModal);
   const closeConfirm = useAppStore((s) => s.closeConfirm);
+
+  useEffect(() => {
+    if (!confirmModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeConfirm();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmModal, closeConfirm]);
 
   if (!confirmModal) return null;
 
@@ -14,40 +24,39 @@ export const ConfirmModal: React.FC = () => {
   };
 
   return (
-    <div className="settings-modal" style={{ zIndex: 600 }}>
-      <div className="settings-content" style={{ width: '350px', textAlign: 'center' }}>
-        <h3
-          style={{
-            border: 'none',
-            marginBottom: '10px',
-            fontSize: '18px',
-            color: confirmModal.isDanger ? '#ff5555' : '#aec6cf',
-          }}
-        >
-          {confirmModal.title}
-        </h3>
-        <p style={{ fontSize: '13px', color: '#ccc', marginBottom: '25px' }}>{confirmModal.text}</p>
-        <div style={{ display: 'flex', gap: '10px' }}>
-          <button
-            type="button"
-            className="btn-primary"
-            onClick={handleConfirm}
-            style={{
-              flex: 1,
-              background: confirmModal.isDanger ? '#4a1515' : '#aec6cf',
-              color: confirmModal.isDanger ? '#ff9999' : '#000',
-              border: `1px solid ${confirmModal.isDanger ? '#ff5555' : '#aec6cf'}`,
-            }}
+    <div className="mm-backdrop z-50" onClick={closeConfirm}>
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-[380px] max-w-[90vw] rounded-xl bg-[#131518] border border-[#242830] p-6 shadow-2xl"
+      >
+        <div className="flex items-start gap-3">
+          <div
+            className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+              confirmModal.isDanger
+                ? 'bg-[#e06c75]/15 text-[#e06c75] border border-[#e06c75]/30'
+                : 'bg-[#aec6cf]/15 text-[#aec6cf] border border-[#aec6cf]/30'
+            }`}
           >
-            {confirmModal.confirmLabel}
+            {confirmModal.isDanger ? <AlertTriangle size={18} /> : <HelpCircle size={18} />}
+          </div>
+          <div className="min-w-0">
+            <h3 className="text-[14.5px] font-semibold text-[#eceef2] m-0 mb-1.5">
+              {confirmModal.title}
+            </h3>
+            <p className="text-[12.5px] text-[#9aa3af] m-0 leading-relaxed">{confirmModal.text}</p>
+          </div>
+        </div>
+
+        <div className="mt-6 flex justify-end gap-2">
+          <button type="button" className="mm-btn mm-btn-secondary" onClick={closeConfirm}>
+            Cancel
           </button>
           <button
             type="button"
-            className="btn-outline"
-            onClick={closeConfirm}
-            style={{ flex: 1 }}
+            className={`mm-btn ${confirmModal.isDanger ? 'mm-btn-danger' : 'mm-btn-accent'}`}
+            onClick={handleConfirm}
           >
-            Cancel
+            {confirmModal.confirmLabel}
           </button>
         </div>
       </div>

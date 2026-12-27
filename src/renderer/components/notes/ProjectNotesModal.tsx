@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Clock, ExternalLink, GripVertical, Plus, StickyNote, X } from 'lucide-react';
 import type { ProjectNotesData, TimestampTab } from '../../../shared/types';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -20,6 +21,7 @@ export const ProjectNotesModal: React.FC = () => {
   const activeProject = useAppStore((s) => s.activeProject);
   const openConfirm = useAppStore((s) => s.openConfirm);
   const pushLog = useAppStore((s) => s.pushLog);
+  const pushToast = useAppStore((s) => s.pushToast);
 
   const [data, setData] = useState<ProjectNotesData | null>(null);
   const [timeInput, setTimeInput] = useState('');
@@ -40,6 +42,15 @@ export const ProjectNotesModal: React.FC = () => {
       cancelled = true;
     };
   }, [showNotesModal, activeProject]);
+
+  useEffect(() => {
+    if (!showNotesModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !renamingTabId) setShowNotesModal(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showNotesModal, renamingTabId, setShowNotesModal]);
 
   const activeTab: TimestampTab | null = useMemo(() => {
     if (!data) return null;
@@ -107,9 +118,11 @@ export const ProjectNotesModal: React.FC = () => {
 
   const handleSortChange = (newSort: 'chrono' | 'custom') => {
     updateActiveTab((tab) => {
-      let nextTimestamps = [...tab.timestamps];
+      const nextTimestamps = [...tab.timestamps];
       if (newSort === 'custom' && tab.sort === 'chrono') {
-        nextTimestamps.sort((a, b) => (timeToSeconds(a.time) ?? 0) - (timeToSeconds(b.time) ?? 0));
+        nextTimestamps.sort(
+          (a, b) => (timeToSeconds(a.time) ?? 0) - (timeToSeconds(b.time) ?? 0)
+        );
       }
       return { ...tab, sort: newSort, timestamps: nextTimestamps };
     });
@@ -120,6 +133,7 @@ export const ProjectNotesModal: React.FC = () => {
     const sec = timeToSeconds(rawTime);
     if (!rawTime || sec === null) {
       pushLog('Enter a timestamp like 12:34 or 1:02:34.', 'warn');
+      pushToast('Enter a timestamp like 12:34 or 1:02:34', 'warn');
       return;
     }
     const normalized = secondsToTimestamp(sec) ?? rawTime;
@@ -152,361 +166,311 @@ export const ProjectNotesModal: React.FC = () => {
   const hasSource = Boolean(activeTab.sourceUrl.trim());
 
   return (
-    <div id="notesModal" className="settings-modal" style={{ zIndex: 400 }}>
-      <div className="settings-content" style={{ width: '500px' }}>
-        <h3>Project Notes</h3>
-        <textarea
-          id="projectNotesText"
-          placeholder="Free-form notes for this project..."
-          style={{
-            width: '100%',
-            height: '85px',
-            background: '#0a0a0a',
-            color: '#fff',
-            border: '1px solid #444',
-            borderRadius: '6px',
-            padding: '8px',
-            fontSize: '12px',
-            resize: 'vertical',
-            boxSizing: 'border-box',
-          }}
-          value={data.text}
-          onChange={(e) => persist({ ...data, text: e.target.value })}
-        />
-
-        <div style={{ marginTop: '15px', paddingTop: '15px', borderTop: '1px solid #222' }}>
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              marginBottom: '8px',
-            }}
+    <div
+      id="notesModal"
+      className="mm-backdrop z-40"
+      onClick={() => setShowNotesModal(false)}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-[560px] max-w-[92vw] max-h-[88vh] rounded-xl bg-[#131518] border border-[#242830] shadow-2xl flex flex-col overflow-hidden"
+      >
+        {/* Header */}
+        <div className="px-5 py-3.5 border-b border-[#242830] flex items-center justify-between">
+          <div className="flex items-center gap-2 min-w-0">
+            <StickyNote size={15} className="text-[#aec6cf] shrink-0" />
+            <h3 className="text-[14px] font-semibold text-[#eceef2] m-0 truncate">
+              Project notes — {activeProject.name}
+            </h3>
+          </div>
+          <button
+            type="button"
+            className="mm-icon-btn"
+            onClick={() => setShowNotesModal(false)}
           >
-            <div style={{ fontSize: '13px', color: '#ccc' }}>
-              Timestamps <span style={{ fontSize: '10px', color: '#666' }}>(clip-marking)</span>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <X size={15} />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="p-5 overflow-y-auto flex flex-col gap-5">
+          <div>
+            <label className="block text-[12px] font-medium text-[#9aa3af] mb-1.5">
+              General notes
+            </label>
+            <textarea
+              id="projectNotesText"
+              placeholder="Free-form notes for this project..."
+              value={data.text}
+              onChange={(e) => persist({ ...data, text: e.target.value })}
+              className="mm-input h-[90px] resize-y text-[12.5px]"
+            />
+          </div>
+
+          <div className="pt-4 border-t border-[#242830] flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#eceef2]">
+                <Clock size={14} className="text-[#aec6cf]" />
+                Timestamps
+                <span className="text-[11px] font-normal text-[#656e7c]">(clip marking)</span>
+              </div>
+
               <select
                 id="tsSortSelect"
-                className="sort-dropdown"
-                style={{ fontSize: '10px', padding: '3px 6px' }}
+                className="mm-select text-[11.5px] py-1"
                 value={activeTab.sort}
                 onChange={(e) => handleSortChange(e.target.value as 'chrono' | 'custom')}
               >
                 <option value="chrono">Chronological</option>
-                <option value="custom">Custom</option>
+                <option value="custom">Custom order</option>
               </select>
             </div>
-          </div>
 
-          {/* Video Tabs Bar */}
-          <div
-            id="tsTabBar"
-            style={{
-              display: 'flex',
-              gap: '6px',
-              alignItems: 'center',
-              overflowX: 'auto',
-              paddingBottom: '6px',
-              marginBottom: '10px',
-              scrollbarWidth: 'thin',
-            }}
-          >
-            {data.tabs.map((tab) => {
-              const isActive = tab.id === activeTab.id;
-              const isRenaming = renamingTabId === tab.id;
-
-              return (
-                <div
-                  key={tab.id}
-                  title="Click to select, double-click to rename"
-                  onClick={() => {
-                    if (data.activeTabId !== tab.id) {
-                      persist({ ...data, activeTabId: tab.id });
-                    }
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '4px 8px',
-                    fontSize: '11px',
-                    borderRadius: '4px',
-                    border: `1px solid ${isActive ? '#aec6cf' : '#333'}`,
-                    background: isActive ? '#182428' : '#111',
-                    color: isActive ? '#aec6cf' : '#888',
-                    fontWeight: isActive ? 'bold' : 'normal',
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    transition: '0.2s',
-                    userSelect: 'none',
-                  }}
-                >
-                  {isRenaming ? (
-                    <input
-                      type="text"
-                      autoFocus
-                      value={renameTabValue}
-                      onClick={(e) => e.stopPropagation()}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      onChange={(e) => setRenameTabValue(e.target.value)}
-                      onBlur={() => finishTabRename(tab.id, tab.name)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') finishTabRename(tab.id, tab.name);
-                        if (e.key === 'Escape') setRenamingTabId(null);
-                      }}
-                      style={{
-                        background: '#000',
-                        color: '#fff',
-                        border: '1px solid #aec6cf',
-                        borderRadius: '3px',
-                        padding: '2px 4px',
-                        fontSize: '11px',
-                        width: '75px',
-                        outline: 'none',
-                      }}
-                    />
-                  ) : (
-                    <span
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        setRenamingTabId(tab.id);
-                        setRenameTabValue(tab.name);
-                      }}
-                    >
-                      {tab.name || 'Video'}
-                    </span>
-                  )}
-
-                  {data.tabs.length > 1 && (
-                    <button
-                      type="button"
-                      className="icon-btn danger"
-                      style={{
-                        padding: '1px 5px',
-                        fontSize: '9px',
-                        lineHeight: 1,
-                        borderRadius: '3px',
-                        cursor: 'pointer',
-                      }}
-                      title="Delete Tab"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openConfirm({
-                          title: 'Delete Video Tab',
-                          text: `Permanently delete '${tab.name}' and all its timestamps?`,
-                          confirmLabel: 'Delete',
-                          isDanger: true,
-                          onConfirm: () => handleDeleteTab(tab.id),
-                        });
-                      }}
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-
-            <button
-              type="button"
-              onClick={handleAddTab}
-              style={{
-                padding: '4px 8px',
-                fontSize: '10px',
-                background: 'transparent',
-                border: '1px dashed #444',
-                color: '#888',
-                borderRadius: '4px',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              + Add Tab
-            </button>
-          </div>
-
-          <input
-            type="text"
-            id="notesSourceUrl"
-            placeholder="Source video URL (optional - makes timestamps clickable)..."
-            style={{ width: '100%', marginBottom: '8px' }}
-            value={activeTab.sourceUrl}
-            onChange={(e) =>
-              updateActiveTab((tab) => ({ ...tab, sourceUrl: e.target.value }))
-            }
-          />
-
-          <div style={{ display: 'flex', gap: '6px', marginBottom: '10px' }}>
-            <input
-              type="text"
-              id="tsTimeInput"
-              placeholder="mm:ss"
-              maxLength={8}
-              style={{ width: '70px' }}
-              value={timeInput}
-              onChange={(e) => setTimeInput(formatTimestampInput(e.target.value))}
-              onBlur={() => {
-                const sec = timeToSeconds(timeInput);
-                if (sec !== null) setTimeInput(secondsToTimestamp(sec) ?? timeInput);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleAddTimestamp();
-              }}
-            />
-            <input
-              type="text"
-              id="tsNoteInput"
-              placeholder="Note (e.g. great reaction)..."
-              style={{ flex: 1 }}
-              value={noteInput}
-              onChange={(e) => setNoteInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleAddTimestamp();
-              }}
-            />
-            <button
-              type="button"
-              className="btn-outline"
-              style={{ padding: '6px 12px', fontSize: '10px' }}
-              onClick={handleAddTimestamp}
-            >
-              + Add
-            </button>
-          </div>
-
-          <div
-            id="timestampList"
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '4px',
-              maxHeight: '160px',
-              overflowY: 'auto',
-            }}
-          >
-            {displayedTimestamps.length === 0 ? (
-              <div style={{ fontSize: '11px', color: '#555', padding: '6px 0' }}>
-                No timestamps yet.
-              </div>
-            ) : (
-              displayedTimestamps.map((t) => {
-                const displayTime = secondsToTimestamp(timeToSeconds(t.time)) ?? t.time;
-                const dragClass =
-                  hoverTarget && hoverTarget.id === t.id
-                    ? dropPositionToClass(hoverTarget.pos, false)
-                    : '';
+            {/* Video Tabs Bar */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {data.tabs.map((tab) => {
+                const isActive = tab.id === activeTab.id;
+                const isRenaming = renamingTabId === tab.id;
 
                 return (
                   <div
-                    key={t.id}
-                    className={`ts-item ${dragClass}`}
-                    draggable={isCustom}
-                    style={{ cursor: isCustom ? 'grab' : 'default' }}
-                    onDragStart={(e) => {
-                      if (!isCustom) return;
-                      e.stopPropagation();
-                      setDraggedTsId(t.id);
-                    }}
-                    onDragOver={(e) => {
-                      if (!isCustom || !draggedTsId) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setHoverTarget({ id: t.id, pos: getDropPosition(e, false) });
-                    }}
-                    onDragLeave={(e) => {
-                      if (!isCustom) return;
-                      e.stopPropagation();
-                      if (hoverTarget?.id === t.id) setHoverTarget(null);
-                    }}
-                    onDrop={(e) => {
-                      if (!isCustom || !draggedTsId) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      const pos = hoverTarget?.pos ?? getDropPosition(e, false);
-                      setHoverTarget(null);
-                      const reordered = reorderList(
-                        activeTab.timestamps,
-                        draggedTsId,
-                        t.id,
-                        pos,
-                        (x) => x.id
-                      );
-                      setDraggedTsId(null);
-                      if (reordered) {
-                        updateActiveTab((tab) => ({ ...tab, timestamps: reordered }));
+                    key={tab.id}
+                    title="Click to select, double-click to rename"
+                    onClick={() => {
+                      if (data.activeTabId !== tab.id) {
+                        persist({ ...data, activeTabId: tab.id });
                       }
                     }}
-                    onDragEnd={() => {
-                      setDraggedTsId(null);
-                      setHoverTarget(null);
-                    }}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] border cursor-pointer whitespace-nowrap select-none transition-colors ${
+                      isActive
+                        ? 'bg-[#aec6cf]/14 border-[#aec6cf]/45 text-[#aec6cf] font-medium'
+                        : 'bg-[#1a1d21] border-[#242830] text-[#9aa3af] hover:text-[#eceef2]'
+                    }`}
                   >
-                    <span style={{ fontSize: '12px', display: 'flex', alignItems: 'center' }}>
-                      {isCustom && (
-                        <span
-                          style={{
-                            color: '#555',
-                            marginRight: '8px',
-                            fontSize: '10px',
-                            userSelect: 'none',
-                          }}
-                        >
-                          ⋮⋮
-                        </span>
-                      )}
-                      {hasSource ? (
-                        <a
-                          href="#"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            handleOpenTimestamp(displayTime);
-                          }}
-                          style={{ color: '#aec6cf', textDecoration: 'none', fontWeight: 'bold' }}
-                        >
-                          {displayTime}
-                        </a>
-                      ) : (
-                        <span style={{ color: '#888', fontWeight: 'bold' }}>{displayTime}</span>
-                      )}
-                      <span style={{ color: '#ccc', marginLeft: '8px' }}>{t.note}</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      style={{
-                        padding: '2px 6px',
-                        fontSize: '11px',
-                        background: 'transparent',
-                        border: 'none',
-                        color: '#888',
-                      }}
-                      title="Remove"
-                      onClick={() =>
-                        updateActiveTab((tab) => ({
-                          ...tab,
-                          timestamps: tab.timestamps.filter((x) => x.id !== t.id),
-                        }))
-                      }
-                    >
-                      ✕
-                    </button>
+                    {isRenaming ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={renameTabValue}
+                        onClick={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setRenameTabValue(e.target.value)}
+                        onBlur={() => finishTabRename(tab.id, tab.name)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') finishTabRename(tab.id, tab.name);
+                          if (e.key === 'Escape') setRenamingTabId(null);
+                        }}
+                        className="bg-[#0d0e10] text-[#eceef2] border border-[#aec6cf] rounded px-1.5 py-0.5 text-[11.5px] w-[84px] outline-none"
+                      />
+                    ) : (
+                      <span
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setRenamingTabId(tab.id);
+                          setRenameTabValue(tab.name);
+                        }}
+                      >
+                        {tab.name || 'Video'}
+                      </span>
+                    )}
+
+                    {data.tabs.length > 1 && (
+                      <button
+                        type="button"
+                        title="Delete tab"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openConfirm({
+                            title: 'Delete video tab',
+                            text: `Permanently delete "${tab.name}" and all its timestamps?`,
+                            confirmLabel: 'Delete',
+                            isDanger: true,
+                            onConfirm: () => handleDeleteTab(tab.id),
+                          });
+                        }}
+                        className="text-[#656e7c] hover:text-[#e06c75] bg-transparent border-none p-0 cursor-pointer flex items-center"
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
                   </div>
                 );
-              })
-            )}
+              })}
+
+              <button
+                type="button"
+                onClick={handleAddTab}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11.5px] bg-transparent border border-dashed border-[#343a46] text-[#9aa3af] hover:text-[#eceef2] hover:border-[#4c5564] cursor-pointer whitespace-nowrap"
+              >
+                <Plus size={11} />
+                Add tab
+              </button>
+            </div>
+
+            <input
+              type="text"
+              id="notesSourceUrl"
+              placeholder="Source video URL (optional — makes timestamps clickable)"
+              value={activeTab.sourceUrl}
+              onChange={(e) =>
+                updateActiveTab((tab) => ({ ...tab, sourceUrl: e.target.value }))
+              }
+              className="mm-input text-[12px]"
+            />
+
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                id="tsTimeInput"
+                placeholder="mm:ss"
+                maxLength={8}
+                value={timeInput}
+                onChange={(e) => setTimeInput(formatTimestampInput(e.target.value))}
+                onBlur={() => {
+                  const sec = timeToSeconds(timeInput);
+                  if (sec !== null) setTimeInput(secondsToTimestamp(sec) ?? timeInput);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleAddTimestamp();
+                }}
+                className="mm-input w-[84px] shrink-0 text-[12px] tabular-nums text-center"
+              />
+              <input
+                type="text"
+                id="tsNoteInput"
+                placeholder="Note (e.g., great reaction)"
+                value={noteInput}
+                onChange={(e) => setNoteInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleAddTimestamp();
+                }}
+                className="mm-input flex-1 text-[12px]"
+              />
+              <button
+                type="button"
+                className="mm-btn mm-btn-secondary py-1.5 px-3 text-[12px]"
+                onClick={handleAddTimestamp}
+              >
+                <Plus size={13} />
+                Add
+              </button>
+            </div>
+
+            <div
+              id="timestampList"
+              className="flex flex-col gap-1.5 max-h-[190px] overflow-y-auto"
+            >
+              {displayedTimestamps.length === 0 ? (
+                <div className="text-[12px] text-[#656e7c] py-3 text-center">
+                  No timestamps yet.
+                </div>
+              ) : (
+                displayedTimestamps.map((t) => {
+                  const displayTime = secondsToTimestamp(timeToSeconds(t.time)) ?? t.time;
+                  const dragClass =
+                    hoverTarget && hoverTarget.id === t.id
+                      ? dropPositionToClass(hoverTarget.pos, false)
+                      : '';
+
+                  return (
+                    <div
+                      key={t.id}
+                      draggable={isCustom}
+                      onDragStart={(e) => {
+                        if (!isCustom) return;
+                        e.stopPropagation();
+                        setDraggedTsId(t.id);
+                      }}
+                      onDragOver={(e) => {
+                        if (!isCustom || !draggedTsId) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setHoverTarget({ id: t.id, pos: getDropPosition(e, false) });
+                      }}
+                      onDragLeave={(e) => {
+                        if (!isCustom) return;
+                        e.stopPropagation();
+                        if (hoverTarget?.id === t.id) setHoverTarget(null);
+                      }}
+                      onDrop={(e) => {
+                        if (!isCustom || !draggedTsId) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const pos = hoverTarget?.pos ?? getDropPosition(e, false);
+                        setHoverTarget(null);
+                        const reordered = reorderList(
+                          activeTab.timestamps,
+                          draggedTsId,
+                          t.id,
+                          pos,
+                          (x) => x.id
+                        );
+                        setDraggedTsId(null);
+                        if (reordered) {
+                          updateActiveTab((tab) => ({ ...tab, timestamps: reordered }));
+                        }
+                      }}
+                      onDragEnd={() => {
+                        setDraggedTsId(null);
+                        setHoverTarget(null);
+                      }}
+                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#1a1d21] border border-[#242830] ${
+                        isCustom ? 'cursor-grab active:cursor-grabbing' : ''
+                      } ${dragClass}`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0 text-[12.5px]">
+                        {isCustom && <GripVertical size={12} className="text-[#4a515d] shrink-0" />}
+                        {hasSource ? (
+                          <a
+                            href="#"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              handleOpenTimestamp(displayTime);
+                            }}
+                            className="inline-flex items-center gap-1 text-[#aec6cf] hover:text-[#eceef2] font-semibold tabular-nums no-underline shrink-0"
+                          >
+                            {displayTime}
+                            <ExternalLink size={11} />
+                          </a>
+                        ) : (
+                          <span className="text-[#9aa3af] font-semibold tabular-nums shrink-0">
+                            {displayTime}
+                          </span>
+                        )}
+                        <span className="text-[#d4d8e0] truncate">{t.note}</span>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="mm-icon-btn danger w-6 h-6"
+                        title="Remove timestamp"
+                        onClick={() =>
+                          updateActiveTab((tab) => ({
+                            ...tab,
+                            timestamps: tab.timestamps.filter((x) => x.id !== t.id),
+                          }))
+                        }
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
         </div>
 
-        <button
-          type="button"
-          className="btn-primary"
-          onClick={() => setShowNotesModal(false)}
-          style={{ width: '100%', marginTop: '20px' }}
-        >
-          Close
-        </button>
+        {/* Footer */}
+        <div className="px-5 py-3 border-t border-[#242830] flex justify-end">
+          <button
+            type="button"
+            className="mm-btn mm-btn-accent px-5"
+            onClick={() => setShowNotesModal(false)}
+          >
+            Done
+          </button>
+        </div>
       </div>
     </div>
   );

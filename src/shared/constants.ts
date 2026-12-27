@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   videoQuality: 'best',
   audioOnly: false,
   videoOnly: false,
+  logCardSize: 220,
 };
 
 export const DEFAULT_FILTERS: FilterSettings = {

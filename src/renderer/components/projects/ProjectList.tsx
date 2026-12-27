@@ -1,4 +1,15 @@
 import React, { useMemo, useState } from 'react';
+import {
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  FolderSync,
+  GripVertical,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { SortMode } from '../../../shared/types';
 import { useAppStore } from '../../store/useAppStore';
 import { formatBytes } from '../../utils/format';
@@ -10,6 +21,7 @@ import {
 } from '../../utils/drag';
 
 export const ProjectList: React.FC = () => {
+  const workspacePath = useAppStore((s) => s.workspacePath);
   const projects = useAppStore((s) => s.projects);
   const projectOrder = useAppStore((s) => s.projectOrder);
   const projectSort = useAppStore((s) => s.filters.project);
@@ -26,6 +38,10 @@ export const ProjectList: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [draggedName, setDraggedName] = useState<string | null>(null);
   const [hoverTarget, setHoverTarget] = useState<{ name: string; pos: DropPosition } | null>(null);
+
+  const workspaceLabel = workspacePath
+    ? workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath
+    : 'Workspace';
 
   const filteredAndSorted = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
@@ -60,157 +76,216 @@ export const ProjectList: React.FC = () => {
   };
 
   return (
-    <div id="projectSelectionSection" className="section">
-      <div className="header-bar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}>
-          <h3 style={{ margin: 0 }}>Projects</h3>
-          <select
-            id="projectSort"
-            className="sort-dropdown"
-            value={projectSort}
-            onChange={(e) => updateFilters({ project: e.target.value as SortMode })}
-          >
-            <option value="newest">Newest First</option>
-            <option value="oldest">Oldest First</option>
-            <option value="az">A-Z</option>
-            <option value="za">Z-A</option>
-            <option value="sizeHigh">Largest Size</option>
-            <option value="filesHigh">Most Files</option>
-            <option value="custom">Custom Order</option>
-          </select>
+    <div className="flex-1 flex flex-col min-h-0">
+      {/* Top Header */}
+      <header className="h-[52px] shrink-0 px-6 border-b border-[#242830] flex items-center justify-between gap-4 bg-[#0d0e10]">
+        <div className="flex items-center gap-2 min-w-0">
+          <h2 className="text-[14px] font-semibold text-[#eceef2] m-0">Projects</h2>
+          <span className="text-[12px] text-[#656e7c] truncate" title={workspacePath}>
+            · {workspaceLabel}
+          </span>
         </div>
 
         <button
           type="button"
-          className="btn-outline"
-          style={{ padding: '6px 12px', fontSize: '10px' }}
+          className="mm-btn mm-btn-secondary py-1.5 px-3 text-[12px]"
           onClick={() => resetToSetup()}
         >
-          Change Workspace
+          <FolderSync size={14} />
+          Change workspace
         </button>
-      </div>
+      </header>
 
-      <div className="flex-row" style={{ marginBottom: '20px' }}>
-        <input
-          type="text"
-          id="projectNameInput"
-          placeholder="Create New Project..."
-          value={newProjectName}
-          onChange={(e) => setNewProjectName(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') handleCreate();
-          }}
-        />
-        <button type="button" className="btn-primary" onClick={handleCreate}>
-          Create
-        </button>
-      </div>
-
-      <input
-        type="search"
-        id="projectSearch"
-        placeholder="Search projects..."
-        value={searchTerm}
-        onChange={(e) => setSearchTerm(e.target.value)}
-        style={{ marginBottom: '25px' }}
-      />
-
-      <div id="existingProjectsGrid" className="list-grid">
-        {filteredAndSorted.length === 0 ? (
-          <div style={{ fontSize: '12px', color: '#555', textAlign: 'center' }}>
-            No projects match.
+      {/* Main Content */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
+        <div className="max-w-[920px] mx-auto flex flex-col gap-4">
+          {/* Create Project Row */}
+          <div className="flex items-center gap-2.5 p-3 rounded-xl bg-[#131518] border border-[#242830]">
+            <input
+              type="text"
+              id="projectNameInput"
+              placeholder="Create a new project..."
+              value={newProjectName}
+              onChange={(e) => setNewProjectName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleCreate();
+              }}
+              className="mm-input flex-1"
+            />
+            <button
+              type="button"
+              className="mm-btn mm-btn-accent px-4"
+              onClick={handleCreate}
+            >
+              <FolderPlus size={14} />
+              Create project
+            </button>
           </div>
-        ) : (
-          filteredAndSorted.map((proj) => {
-            const isCustom = projectSort === 'custom';
-            const dragClass =
-              hoverTarget && hoverTarget.name === proj.name
-                ? dropPositionToClass(hoverTarget.pos, false)
-                : '';
 
-            return (
-              <div
-                key={proj.path}
-                className={`btn-wrapper ${dragClass}`}
-                draggable={isCustom}
-                onDragStart={(e) => {
-                  if (!isCustom) return;
-                  e.stopPropagation();
-                  setDraggedName(proj.name);
-                }}
-                onDragOver={(e) => {
-                  if (!isCustom || !draggedName) return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setHoverTarget({ name: proj.name, pos: getDropPosition(e, false) });
-                }}
-                onDragLeave={(e) => {
-                  if (!isCustom) return;
-                  e.stopPropagation();
-                  if (hoverTarget?.name === proj.name) setHoverTarget(null);
-                }}
-                onDrop={(e) => {
-                  if (!isCustom || !draggedName) return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const pos = hoverTarget?.pos ?? getDropPosition(e, false);
-                  setHoverTarget(null);
-                  const reordered = reorderList(
-                    projectOrder,
-                    draggedName,
-                    proj.name,
-                    pos,
-                    (n) => n
-                  );
-                  setDraggedName(null);
-                  if (reordered) saveProjectOrder(reordered);
-                }}
-                onDragEnd={() => {
-                  setDraggedName(null);
-                  setHoverTarget(null);
-                }}
+          {/* Search & Sort Bar */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-[360px] min-w-0">
+              <input
+                type="text"
+                id="projectSearch"
+                placeholder="Filter projects..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="mm-input pr-9 py-1.5 text-[12.5px]"
+              />
+              {searchTerm ? (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  title="Clear search"
+                  className="mm-icon-btn w-6 h-6 absolute right-1.5 top-1/2 -translate-y-1/2"
+                >
+                  <X size={13} />
+                </button>
+              ) : (
+                <Search
+                  size={14}
+                  className="text-[#656e7c] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                />
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-[12px] text-[#656e7c] tabular-nums">
+                {filteredAndSorted.length}{' '}
+                {filteredAndSorted.length === 1 ? 'project' : 'projects'}
+              </span>
+              <select
+                id="projectSort"
+                className="mm-select"
+                value={projectSort}
+                onChange={(e) => updateFilters({ project: e.target.value as SortMode })}
               >
-                <button
-                  type="button"
-                  className="main-btn"
-                  title="Open Project Workspace"
-                  onClick={() => openProject(proj.name, proj.path)}
-                >
-                  <span>{proj.name}</span>
-                  <span style={{ color: '#666', fontSize: '10px' }}>
-                    ({proj.stats.count} files | {formatBytes(proj.stats.size)})
-                  </span>
-                </button>
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="az">Name A–Z</option>
+                <option value="za">Name Z–A</option>
+                <option value="sizeHigh">Largest size</option>
+                <option value="filesHigh">Most files</option>
+                <option value="custom">Custom order</option>
+              </select>
+            </div>
+          </div>
 
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="Open Folder"
-                  onClick={() => handleOpenExplorer(proj.path)}
-                >
-                  📁
-                </button>
-
-                <button
-                  type="button"
-                  className="icon-btn danger"
-                  title="Move Project to Recycle Bin"
-                  onClick={() =>
-                    openConfirm({
-                      title: 'Move to Recycle Bin',
-                      text: `Move '${proj.name}' and all its contents to the Windows Recycle Bin?`,
-                      confirmLabel: 'Delete',
-                      isDanger: true,
-                      onConfirm: () => deletePath(proj.path, proj.name, true),
-                    })
-                  }
-                >
-                  ✕
-                </button>
+          {/* Projects List */}
+          <div id="existingProjectsGrid" className="flex flex-col gap-1.5 pb-6">
+            {filteredAndSorted.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#242830] py-12 text-center text-[13px] text-[#656e7c]">
+                {searchTerm ? 'No projects match your search.' : 'No projects in this workspace yet.'}
               </div>
-            );
-          })
-        )}
+            ) : (
+              filteredAndSorted.map((proj) => {
+                const isCustom = projectSort === 'custom';
+                const dragClass =
+                  hoverTarget && hoverTarget.name === proj.name
+                    ? dropPositionToClass(hoverTarget.pos, false)
+                    : '';
+
+                return (
+                  <div
+                    key={proj.path}
+                    draggable={isCustom}
+                    onDragStart={(e) => {
+                      if (!isCustom) return;
+                      e.stopPropagation();
+                      setDraggedName(proj.name);
+                    }}
+                    onDragOver={(e) => {
+                      if (!isCustom || !draggedName) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setHoverTarget({ name: proj.name, pos: getDropPosition(e, false) });
+                    }}
+                    onDragLeave={(e) => {
+                      if (!isCustom) return;
+                      e.stopPropagation();
+                      if (hoverTarget?.name === proj.name) setHoverTarget(null);
+                    }}
+                    onDrop={(e) => {
+                      if (!isCustom || !draggedName) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const pos = hoverTarget?.pos ?? getDropPosition(e, false);
+                      setHoverTarget(null);
+                      const reordered = reorderList(
+                        projectOrder,
+                        draggedName,
+                        proj.name,
+                        pos,
+                        (n) => n
+                      );
+                      setDraggedName(null);
+                      if (reordered) saveProjectOrder(reordered);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedName(null);
+                      setHoverTarget(null);
+                    }}
+                    className={`group flex items-center gap-2 px-3 py-2.5 rounded-lg bg-[#1a1d21] border border-[#242830] hover:border-[#343a46] hover:bg-[#20242a] transition-colors ${
+                      isCustom ? 'cursor-grab active:cursor-grabbing' : ''
+                    } ${dragClass}`}
+                  >
+                    {isCustom && <GripVertical size={14} className="text-[#4a515d] shrink-0" />}
+
+                    <button
+                      type="button"
+                      onClick={() => openProject(proj.name, proj.path)}
+                      title="Open project workspace"
+                      className="flex-1 min-w-0 flex items-center gap-3 text-left bg-transparent border-none p-0 cursor-pointer"
+                    >
+                      <Folder size={16} className="text-[#aec6cf] shrink-0" />
+                      <span className="text-[13.5px] font-medium text-[#eceef2] truncate">
+                        {proj.name}
+                      </span>
+                      <span className="text-[12px] text-[#656e7c] tabular-nums shrink-0 ml-auto pr-2">
+                        {proj.stats.count} {proj.stats.count === 1 ? 'file' : 'files'} ·{' '}
+                        {formatBytes(proj.stats.size)}
+                      </span>
+                    </button>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        className="mm-icon-btn"
+                        title="Open in File Explorer"
+                        onClick={() => handleOpenExplorer(proj.path)}
+                      >
+                        <FolderOpen size={14} />
+                      </button>
+
+                      <button
+                        type="button"
+                        className="mm-icon-btn danger"
+                        title="Move project to Recycle Bin"
+                        onClick={() =>
+                          openConfirm({
+                            title: 'Move to Recycle Bin',
+                            text: `Move "${proj.name}" and all its contents to the Windows Recycle Bin?`,
+                            confirmLabel: 'Move to Recycle Bin',
+                            isDanger: true,
+                            onConfirm: () => deletePath(proj.path, proj.name, true),
+                          })
+                        }
+                      >
+                        <Trash2 size={14} />
+                      </button>
+
+                      <ChevronRight
+                        size={14}
+                        className="text-[#4a515d] group-hover:text-[#9aa3af] transition-colors ml-0.5 pointer-events-none"
+                      />
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

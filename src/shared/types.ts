@@ -45,6 +45,7 @@ export interface AppSettings {
   videoQuality: VideoQualityOption;
   audioOnly: boolean;
   videoOnly: boolean;
+  logCardSize: number;
 }
 
 export interface FilterSettings {

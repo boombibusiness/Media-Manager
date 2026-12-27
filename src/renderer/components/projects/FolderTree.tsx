@@ -1,4 +1,18 @@
 import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  GripVertical,
+  RefreshCw,
+  Send,
+  StickyNote,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { SortMode, SubfolderEntry } from '../../../shared/types';
 import { useAppStore } from '../../store/useAppStore';
 import { formatBytes } from '../../utils/format';
@@ -26,6 +40,7 @@ export const FolderTree: React.FC = () => {
   const runDownload = useAppStore((s) => s.runDownload);
   const setShowNotesModal = useAppStore((s) => s.setShowNotesModal);
   const pushLog = useAppStore((s) => s.pushLog);
+  const hasStagedInput = useAppStore((s) => Boolean(s.linksInput.trim() || s.stagedFile));
 
   const [showAddRow, setShowAddRow] = useState(false);
   const [newFolderValue, setNewFolderValue] = useState('');
@@ -89,7 +104,10 @@ export const FolderTree: React.FC = () => {
         children[parent].sort((a, b) => {
           const ia = folderOrder.indexOf(a);
           const ib = folderOrder.indexOf(b);
-          return (ia === -1 ? Number.MAX_SAFE_INTEGER : ia) - (ib === -1 ? Number.MAX_SAFE_INTEGER : ib);
+          return (
+            (ia === -1 ? Number.MAX_SAFE_INTEGER : ia) -
+            (ib === -1 ? Number.MAX_SAFE_INTEGER : ib)
+          );
         });
       }
     }
@@ -124,7 +142,7 @@ export const FolderTree: React.FC = () => {
     const entry = entryMap.get(name);
     const stats = entry?.stats ?? { count: 0, size: 0, time: 0 };
     const fullPath = entry?.fullPath ?? `${activeProject.path}/${name}`;
-    const displayName = depth === 0 ? name : `↳ ${name.split('/').pop()}`;
+    const leafName = name.split('/').pop() || name;
     const children = childrenMap[name] ?? [];
     const hasChildren = children.length > 0;
     const isOpen = openSet.has(name);
@@ -135,9 +153,8 @@ export const FolderTree: React.FC = () => {
         : '';
 
     return (
-      <React.Fragment key={name}>
+      <div key={name} className="flex flex-col gap-1.5">
         <div
-          className={`btn-wrapper ${dragClass}`}
           draggable={isCustom}
           onDragStart={(e) => {
             if (!isCustom) return;
@@ -169,191 +186,263 @@ export const FolderTree: React.FC = () => {
             setDraggedName(null);
             setHoverTarget(null);
           }}
+          className={`group flex items-center gap-1.5 px-2.5 py-2 rounded-lg border transition-colors ${
+            hasStagedInput
+              ? 'bg-[#1a1d21] border-[#2c333d] hover:border-[#aec6cf]/60 hover:bg-[#1e242a]'
+              : 'bg-[#1a1d21] border-[#242830] hover:border-[#343a46] hover:bg-[#20242a]'
+          } ${isCustom ? 'cursor-grab active:cursor-grabbing' : ''} ${dragClass}`}
         >
+          {isCustom && <GripVertical size={13} className="text-[#4a515d] shrink-0" />}
+
+          {/* Expand / Collapse */}
+          {hasChildren ? (
+            <button
+              type="button"
+              className="mm-icon-btn w-6 h-6"
+              title={isOpen ? 'Collapse subfolders' : 'Expand subfolders'}
+              onClick={() => toggleNestedFolder(name)}
+            >
+              {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+          ) : (
+            <span className="w-6 shrink-0" />
+          )}
+
+          {/* Main Folder Download Target */}
           <button
             type="button"
-            className="main-btn"
-            style={{ fontSize: depth === 0 ? '12px' : '11px' }}
-            title={`Download to ${name}`}
             onClick={() => runDownload(name, false)}
+            title={`Send media to ${name}`}
+            className="flex-1 min-w-0 flex items-center gap-2.5 text-left bg-transparent border-none p-0 cursor-pointer"
           >
-            <span>{displayName}</span>
-            <span style={{ color: '#666', fontSize: '10px' }}>
-              ({stats.count} files | {formatBytes(stats.size)})
+            {isOpen && hasChildren ? (
+              <FolderOpen size={15} className="text-[#aec6cf] shrink-0" />
+            ) : (
+              <Folder
+                size={15}
+                className={depth === 0 ? 'text-[#aec6cf] shrink-0' : 'text-[#7f9aa5] shrink-0'}
+              />
+            )}
+            <span
+              className={`truncate ${
+                depth === 0
+                  ? 'text-[13px] font-medium text-[#eceef2]'
+                  : 'text-[12.5px] font-normal text-[#d4d8e0]'
+              }`}
+            >
+              {leafName}
+            </span>
+            <span className="text-[11.5px] text-[#656e7c] tabular-nums shrink-0 ml-auto pr-2">
+              {stats.count} {stats.count === 1 ? 'file' : 'files'} · {formatBytes(stats.size)}
             </span>
           </button>
 
-          {hasChildren && (
+          {/* Row Actions */}
+          <div className="flex items-center gap-0.5">
             <button
               type="button"
-              className="icon-btn"
-              title="Expand / Collapse Subfolders"
-              onClick={() => toggleNestedFolder(name)}
+              className="mm-icon-btn"
+              title="Create subfolder inside this folder"
+              onClick={() => openAddSubfolderWithPrefix(`${name}/`)}
             >
-              {isOpen ? '▲' : '▼'}
+              <FolderPlus size={14} />
             </button>
-          )}
 
-          <button
-            type="button"
-            className="icon-btn"
-            title="Create a Subfolder inside this folder"
-            onClick={() => openAddSubfolderWithPrefix(`${name}/`)}
-          >
-            +
-          </button>
+            <button
+              type="button"
+              className="mm-icon-btn"
+              title="Open in File Explorer"
+              onClick={() => handleOpenExplorer(fullPath)}
+            >
+              <FolderOpen size={14} />
+            </button>
 
-          <button
-            type="button"
-            className="icon-btn"
-            title="Open Folder"
-            onClick={() => handleOpenExplorer(fullPath)}
-          >
-            📁
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn danger"
-            title="Move Folder to Recycle Bin"
-            onClick={() =>
-              openConfirm({
-                title: 'Move to Recycle Bin',
-                text: `Move '${name}' and all its contents to the Windows Recycle Bin?`,
-                confirmLabel: 'Delete',
-                isDanger: true,
-                onConfirm: () => deletePath(fullPath, name, false),
-              })
-            }
-          >
-            ✕
-          </button>
+            <button
+              type="button"
+              className="mm-icon-btn danger"
+              title="Move folder to Recycle Bin"
+              onClick={() =>
+                openConfirm({
+                  title: 'Move to Recycle Bin',
+                  text: `Move "${name}" and all its contents to the Windows Recycle Bin?`,
+                  confirmLabel: 'Move to Recycle Bin',
+                  isDanger: true,
+                  onConfirm: () => deletePath(fullPath, name, false),
+                })
+              }
+            >
+              <Trash2 size={14} />
+            </button>
+          </div>
         </div>
 
         {hasChildren && isOpen && (
-          <div className="nested-container">
+          <div className="ml-5 pl-3 border-l border-[#242830] flex flex-col gap-1.5">
             {children.map((child) => renderNode(child, depth + 1))}
           </div>
         )}
-      </React.Fragment>
+      </div>
     );
   };
 
   return (
-    <div id="workspaceSection" className="section">
-      <div className="header-bar">
-        <h3 id="activeProjectTitle" style={{ color: '#aec6cf', margin: 0 }}>
-          {activeProject.name.toUpperCase()}
-        </h3>
-        <div style={{ display: 'flex', gap: '10px' }}>
+    <div className="flex-1 flex flex-col min-h-0">
+      {/* Top Header with Breadcrumb */}
+      <header className="h-[52px] shrink-0 px-6 border-b border-[#242830] flex items-center justify-between gap-4 bg-[#0d0e10]">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
-            className="icon-btn"
-            onClick={() => handleOpenExplorer(activeProject.path)}
-            title="Open Project in File Explorer"
-          >
-            📂 OPEN
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setShowNotesModal(true)}
-            title="Project Notes & Timestamps"
-          >
-            📝 NOTES
-          </button>
-          <button
-            type="button"
-            className="btn-outline"
-            style={{ padding: '6px 12px', fontSize: '10px' }}
             onClick={() => backToProjects()}
-            title="Return to Projects List"
+            className="text-[13px] text-[#9aa3af] hover:text-[#eceef2] bg-transparent border-none p-0 cursor-pointer flex items-center gap-1.5 transition-colors"
+            title="Return to projects list"
           >
-            Back
+            <ArrowLeft size={14} />
+            Projects
           </button>
-        </div>
-      </div>
-
-      <div className="header-bar" style={{ border: 'none', marginBottom: 0, paddingBottom: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}>
-          <h3 style={{ margin: 0 }}>FOLDERS</h3>
-          <select
-            id="folderSort"
-            className="sort-dropdown"
-            value={folderSort}
-            onChange={(e) => updateFilters({ folder: e.target.value as SortMode })}
+          <ChevronRight size={14} className="text-[#4a515d] shrink-0" />
+          <h2
+            id="activeProjectTitle"
+            className="text-[14px] font-semibold text-[#aec6cf] m-0 truncate"
           >
-            <option value="newest">Newest First</option>
-            <option value="oldest">Oldest First</option>
-            <option value="az">A-Z</option>
-            <option value="za">Z-A</option>
-            <option value="sizeHigh">Largest Size</option>
-            <option value="filesHigh">Most Files</option>
-            <option value="custom">Custom Order</option>
-          </select>
+            {activeProject.name}
+          </h2>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            className="icon-btn"
-            style={{ padding: '4px 8px', fontSize: '12px', background: 'transparent', border: 'none' }}
-            onClick={() => refreshSubfolders(true, true)}
-            title="Refresh Folders & File Counts"
+            className="mm-btn mm-btn-secondary py-1.5 px-3 text-[12px]"
+            onClick={() => handleOpenExplorer(activeProject.path)}
+            title="Open project in File Explorer"
           >
-            🔄
+            <FolderOpen size={14} />
+            Open folder
+          </button>
+          <button
+            type="button"
+            className="mm-btn mm-btn-secondary py-1.5 px-3 text-[12px]"
+            onClick={() => setShowNotesModal(true)}
+            title="Project notes and clip timestamps"
+          >
+            <StickyNote size={14} />
+            Notes
           </button>
         </div>
-        <button
-          type="button"
-          className="btn-outline"
-          style={{ padding: '6px 12px', fontSize: '10px' }}
-          onClick={() => {
-            if (showAddRow) {
-              setShowAddRow(false);
-            } else {
-              openAddSubfolderWithPrefix('');
-            }
-          }}
-          title="Create a new root folder"
-        >
-          + Add Folder
-        </button>
-      </div>
+      </header>
 
-      {showAddRow && (
-        <div
-          id="addFolderRow"
-          className="flex-row"
-          style={{
-            marginTop: '15px',
-            background: '#111',
-            padding: '12px',
-            borderRadius: '6px',
-            border: '1px solid #333',
-          }}
-        >
-          <input
-            ref={newFolderInputRef}
-            type="text"
-            id="newFolderInput"
-            placeholder="New subfolder (e.g., Raw/B-Roll)..."
-            style={{ background: '#0a0a0a' }}
-            value={newFolderValue}
-            onChange={(e) => setNewFolderValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleSaveSubfolder();
-            }}
-          />
-          <button type="button" className="btn-primary" onClick={handleSaveSubfolder}>
-            Save
-          </button>
-        </div>
-      )}
+      {/* Main Folder Workspace */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
+        <div className="max-w-[920px] mx-auto flex flex-col gap-4">
+          {/* Staged input hint */}
+          {hasStagedInput && (
+            <div className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#aec6cf]/10 border border-[#aec6cf]/30 text-[12px] text-[#aec6cf]">
+              <Send size={13} className="shrink-0" />
+              <span>Input ready — click any folder below or a Global bin to send media there.</span>
+            </div>
+          )}
 
-      <div id="folderGrid" className="list-grid" style={{ marginBottom: '100px' }}>
-        {rootFolders.map((name) => (
-          <div key={name} className="folder-group">
-            {renderNode(name, 0)}
+          {/* Folder Toolbar */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <h3 className="text-[13px] font-semibold text-[#eceef2] m-0">Folders</h3>
+              <span className="text-[12px] text-[#656e7c] tabular-nums">
+                ({subfolders.length})
+              </span>
+              <select
+                id="folderSort"
+                className="mm-select"
+                value={folderSort}
+                onChange={(e) => updateFilters({ folder: e.target.value as SortMode })}
+              >
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="az">Name A–Z</option>
+                <option value="za">Name Z–A</option>
+                <option value="sizeHigh">Largest size</option>
+                <option value="filesHigh">Most files</option>
+                <option value="custom">Custom order</option>
+              </select>
+              <button
+                type="button"
+                className="mm-icon-btn"
+                onClick={() => refreshSubfolders(true, true)}
+                title="Refresh folders and file counts"
+              >
+                <RefreshCw size={14} />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="mm-btn mm-btn-accent py-1.5 px-3 text-[12px]"
+              onClick={() => {
+                if (showAddRow) setShowAddRow(false);
+                else openAddSubfolderWithPrefix('');
+              }}
+            >
+              <FolderPlus size={14} />
+              New folder
+            </button>
           </div>
-        ))}
+
+          {/* Inline Create Subfolder Row */}
+          {showAddRow && (
+            <div
+              id="addFolderRow"
+              className="flex items-center gap-2 p-2.5 rounded-xl bg-[#131518] border border-[#343a46]"
+            >
+              <input
+                ref={newFolderInputRef}
+                type="text"
+                id="newFolderInput"
+                placeholder="Folder path (e.g., Raw/B-Roll)"
+                value={newFolderValue}
+                onChange={(e) => setNewFolderValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSaveSubfolder();
+                  if (e.key === 'Escape') setShowAddRow(false);
+                }}
+                className="mm-input flex-1"
+              />
+              <button
+                type="button"
+                className="mm-btn mm-btn-accent px-3.5"
+                onClick={handleSaveSubfolder}
+              >
+                Create
+              </button>
+              <button
+                type="button"
+                className="mm-icon-btn"
+                onClick={() => setShowAddRow(false)}
+                title="Cancel"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
+          {/* Folder Tree List */}
+          <div id="folderGrid" className="flex flex-col gap-2 pb-6">
+            {rootFolders.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#242830] py-12 text-center">
+                <div className="text-[13px] text-[#656e7c] mb-3">
+                  No subfolders in this project yet.
+                </div>
+                <button
+                  type="button"
+                  className="mm-btn mm-btn-secondary text-[12px]"
+                  onClick={() => openAddSubfolderWithPrefix('')}
+                >
+                  <FolderPlus size={14} />
+                  Create first folder
+                </button>
+              </div>
+            ) : (
+              rootFolders.map((name) => renderNode(name, 0))
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

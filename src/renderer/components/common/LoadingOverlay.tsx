@@ -6,12 +6,10 @@ export const LoadingOverlay: React.FC = () => {
   if (!loadingMessage) return null;
 
   return (
-    <div id="loadingOverlay">
-      <div className="loading-box">
-        <div className="spinner" />
-        <h3 style={{ color: '#aec6cf', letterSpacing: '2px', margin: 0, fontSize: '13px' }}>
-          {loadingMessage}
-        </h3>
+    <div className="mm-backdrop z-50">
+      <div className="rounded-xl bg-[#131518] border border-[#242830] px-8 py-6 shadow-2xl flex flex-col items-center gap-3.5">
+        <div className="mm-spinner" />
+        <div className="text-[12.5px] font-medium text-[#aec6cf]">{loadingMessage}</div>
       </div>
     </div>
   );

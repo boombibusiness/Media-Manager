@@ -16,7 +16,8 @@ import {
 } from '../../shared/constants';
 import { collectV1LocalStorageSnapshot } from '../utils/migration';
 
-export type MainTab = 'downloader' | 'logs';
+export type MainTab = 'downloader' | 'logs' | 'hotlinks';
+export type DockTab = 'queue' | 'output';
 export type HelpModalType = 'appNotes' | 'cookie' | 'browser' | 'globalBins' | null;
 
 export interface ConfirmDialogState {
@@ -25,6 +26,22 @@ export interface ConfirmDialogState {
   confirmLabel: string;
   isDanger: boolean;
   onConfirm: () => Promise<void> | void;
+}
+
+export interface ActivityJob {
+  id: string;
+  label: string;
+  targetName: string;
+  kind: 'url' | 'file' | 'zip';
+  status: 'running' | 'done' | 'error';
+  progress: number;
+  startedAt: number;
+}
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  type: 'info' | 'success' | 'warn' | 'error';
 }
 
 interface AppState {
@@ -43,15 +60,16 @@ interface AppState {
   logs: MediaLogsState;
   hotlinks: HotlinkItem[];
 
-  // UI state
+  // UI layout state (Phase 2: 3-region desktop shell)
   activeTab: MainTab;
-  isOutputOpen: boolean;
-  isInputOpen: boolean;
-  isFavsOpen: boolean;
+  isDockOpen: boolean;
+  dockTab: DockTab;
+  dockHeight: number;
   linksInput: string;
   customNameInput: string;
   stagedFile: { path: string; name: string } | null;
   logLines: LogMessageEvent[];
+  jobs: ActivityJob[];
   progress: number;
   loadingMessage: string | null;
   confirmModal: ConfirmDialogState | null;
@@ -59,20 +77,25 @@ interface AppState {
   showSettings: boolean;
   showNotesModal: boolean;
   helpModal: HelpModalType;
+  toasts: ToastItem[];
 
   // Actions
   initialize: () => Promise<void>;
   pushLog: (message: string, type?: LogMessageEvent['type']) => void;
   appendLogEvent: (event: LogMessageEvent) => void;
+  clearLogLines: () => void;
   setProgress: (percent: number) => void;
   setActiveTab: (tab: MainTab) => void;
-  toggleOutput: (force?: boolean) => void;
-  toggleInput: (force?: boolean) => void;
-  toggleFavs: (force?: boolean) => void;
+  setDockOpen: (open: boolean) => void;
+  toggleDock: () => void;
+  setDockTab: (tab: DockTab) => void;
+  setDockHeight: (height: number) => void;
   setLinksInput: (val: string) => void;
   setCustomNameInput: (val: string) => void;
   setStagedFile: (file: { path: string; name: string } | null) => void;
   clearMediaInput: () => void;
+  clearCompletedJobs: () => void;
+  cancelAllDownloads: () => Promise<void>;
   setLoading: (msg: string | null) => void;
   openConfirm: (cfg: ConfirmDialogState) => void;
   closeConfirm: () => void;
@@ -80,6 +103,8 @@ interface AppState {
   setShowSettings: (open: boolean) => void;
   setShowNotesModal: (open: boolean) => void;
   setHelpModal: (modal: HelpModalType) => void;
+  pushToast: (message: string, type?: ToastItem['type']) => void;
+  dismissToast: (id: string) => void;
 
   // Persisted mutations
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
@@ -131,9 +156,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   hotlinks: [],
 
   activeTab: 'downloader',
-  isOutputOpen: false,
-  isInputOpen: false,
-  isFavsOpen: false,
+  isDockOpen: true,
+  dockTab: 'queue',
+  dockHeight: 204,
   linksInput: '',
   customNameInput: '',
   stagedFile: null,
@@ -145,6 +170,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       timestamp: Date.now(),
     },
   ],
+  jobs: [],
   progress: 0,
   loadingMessage: null,
   confirmModal: null,
@@ -152,9 +178,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   showSettings: false,
   showNotesModal: false,
   helpModal: null,
+  toasts: [],
 
   initialize: async () => {
-    set({ loadingMessage: 'LOADING WORKSPACE...' });
+    set({ loadingMessage: 'Loading workspace...' });
     try {
       let initData = await window.api.init();
       if (initData.needsV1Migration) {
@@ -201,18 +228,52 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   appendLogEvent: (event) => {
-    set((state) => ({
-      logLines: [...state.logLines.slice(-400), event],
-    }));
+    set((state) => {
+      const nextLogLines = [...state.logLines.slice(-400), event];
+      if (event.type === 'error') {
+        const runningIdx = state.jobs.findIndex((j) => j.status === 'running');
+        if (runningIdx !== -1) {
+          const nextJobs = [...state.jobs];
+          nextJobs[runningIdx] = { ...nextJobs[runningIdx], status: 'error' };
+          return { logLines: nextLogLines, jobs: nextJobs };
+        }
+      }
+      return { logLines: nextLogLines };
+    });
   },
 
+  clearLogLines: () =>
+    set({
+      logLines: [
+        {
+          id: `cleared_${Date.now()}`,
+          message: 'Output log cleared.',
+          type: 'normal',
+          timestamp: Date.now(),
+        },
+      ],
+    }),
+
   setProgress: (percent) => {
+    const clamped = Math.max(0, Math.min(100, percent));
     if (progressResetTimer) {
       window.clearTimeout(progressResetTimer);
       progressResetTimer = null;
     }
-    set({ progress: Math.max(0, Math.min(100, percent)) });
-    if (percent >= 100) {
+    set((state) => {
+      const runningIdx = state.jobs.findIndex((j) => j.status === 'running');
+      let nextJobs = state.jobs;
+      if (runningIdx !== -1) {
+        nextJobs = [...state.jobs];
+        nextJobs[runningIdx] = {
+          ...nextJobs[runningIdx],
+          progress: clamped,
+          status: clamped >= 100 ? 'done' : 'running',
+        };
+      }
+      return { progress: clamped, jobs: nextJobs };
+    });
+    if (clamped >= 100) {
       progressResetTimer = window.setTimeout(() => {
         set({ progress: 0 });
         progressResetTimer = null;
@@ -220,27 +281,29 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setActiveTab: (tab) => {
-    const hasProject = Boolean(get().activeProject);
-    set({
-      activeTab: tab,
-      isInputOpen: tab === 'downloader' ? hasProject : false,
-    });
-  },
-
-  toggleOutput: (force) =>
-    set((s) => ({ isOutputOpen: force !== undefined ? force : !s.isOutputOpen })),
-
-  toggleInput: (force) =>
-    set((s) => ({ isInputOpen: force !== undefined ? force : !s.isInputOpen })),
-
-  toggleFavs: (force) =>
-    set((s) => ({ isFavsOpen: force !== undefined ? force : !s.isFavsOpen })),
+  setActiveTab: (tab) => set({ activeTab: tab }),
+  setDockOpen: (open) => set({ isDockOpen: open }),
+  toggleDock: () => set((s) => ({ isDockOpen: !s.isDockOpen })),
+  setDockTab: (tab) => set({ dockTab: tab }),
+  setDockHeight: (height) => set({ dockHeight: Math.max(176, Math.min(380, height)) }),
 
   setLinksInput: (val) => set({ linksInput: val }),
   setCustomNameInput: (val) => set({ customNameInput: val }),
   setStagedFile: (file) => set({ stagedFile: file }),
   clearMediaInput: () => set({ linksInput: '', customNameInput: '', stagedFile: null }),
+
+  clearCompletedJobs: () =>
+    set((s) => ({ jobs: s.jobs.filter((j) => j.status === 'running') })),
+
+  cancelAllDownloads: async () => {
+    await window.api.cancelAllDownloads();
+    set((s) => ({
+      progress: 0,
+      jobs: s.jobs.map((j) => (j.status === 'running' ? { ...j, status: 'error' } : j)),
+    }));
+    get().pushToast('Cancelled active transfers', 'warn');
+  },
+
   setLoading: (msg) => set({ loadingMessage: msg }),
   openConfirm: (cfg) => set({ confirmModal: cfg }),
   closeConfirm: () => set({ confirmModal: null }),
@@ -248,6 +311,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   setShowSettings: (open) => set({ showSettings: open }),
   setShowNotesModal: (open) => set({ showNotesModal: open }),
   setHelpModal: (modal) => set({ helpModal: modal }),
+
+  pushToast: (message, type = 'info') => {
+    const id = `toast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, message, type }] }));
+    window.setTimeout(() => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    }, 3200);
+  },
+
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
   updateSettings: async (patch) => {
     const next = { ...get().settings, ...patch };
@@ -262,9 +335,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   selectWorkspace: async () => {
-    const folder = await window.api.selectFolder('Select Master Parent Workspace Folder');
+    const folder = await window.api.selectFolder('Select master parent workspace folder');
     if (!folder) return;
-    set({ loadingMessage: 'SCANNING PROJECTS...' });
+    set({ loadingMessage: 'Scanning projects...' });
     try {
       await window.api.setWorkspace(folder);
       const res = await window.api.listProjects(folder, false);
@@ -272,9 +345,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         workspacePath: folder,
         workspaceReady: true,
         activeProject: null,
+        activeTab: 'downloader',
         projects: res.projects,
         projectOrder: res.order,
-        isInputOpen: false,
       });
     } finally {
       set({ loadingMessage: null });
@@ -286,14 +359,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       workspaceReady: false,
       activeProject: null,
-      isInputOpen: false,
+      activeTab: 'downloader',
     });
   },
 
   loadProjects: async (forceRefresh = false, showSpinner = false) => {
     const ws = get().workspacePath;
     if (!ws) return;
-    if (showSpinner) set({ loadingMessage: 'SCANNING PROJECTS...' });
+    if (showSpinner) set({ loadingMessage: 'Scanning projects...' });
     try {
       const res = await window.api.listProjects(ws, forceRefresh);
       set({ projects: res.projects, projectOrder: res.order });
@@ -306,16 +379,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     const trimmed = name.trim();
     if (!trimmed) return;
     const ws = get().workspacePath;
-    set({ loadingMessage: 'LOADING PROJECT...' });
+    set({ loadingMessage: 'Loading project...' });
     try {
       const created = await window.api.createProject(ws, trimmed);
       if (!created.ok || !created.data) {
-        get().pushLog(created.error || 'Could not create project.', 'error');
+        const err = created.error || 'Could not create project.';
+        get().pushLog(err, 'error');
+        get().pushToast(err, 'error');
         return;
       }
       const opened = await window.api.openProject(created.data.path);
       if (!opened.ok || !opened.data) {
-        get().pushLog(opened.error || 'Could not open project.', 'error');
+        const err = opened.error || 'Could not open project.';
+        get().pushLog(err, 'error');
+        get().pushToast(err, 'error');
         return;
       }
       set({
@@ -323,7 +400,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         subfolders: opened.data.subfolders,
         folderOrder: opened.data.order,
         openNestedFolders: opened.data.openFolders,
-        isInputOpen: true,
+        isDockOpen: true,
       });
       get().pushLog(`Workspace: ${created.data.name}`, 'success');
     } finally {
@@ -332,11 +409,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openProject: async (name, projectPath) => {
-    set({ loadingMessage: 'LOADING PROJECT...' });
+    set({ loadingMessage: 'Loading project...' });
     try {
       const opened = await window.api.openProject(projectPath);
       if (!opened.ok || !opened.data) {
-        get().pushLog(opened.error || 'Could not open project.', 'error');
+        const err = opened.error || 'Could not open project.';
+        get().pushLog(err, 'error');
+        get().pushToast(err, 'error');
         return;
       }
       set({
@@ -344,7 +423,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         subfolders: opened.data.subfolders,
         folderOrder: opened.data.order,
         openNestedFolders: opened.data.openFolders,
-        isInputOpen: true,
+        isDockOpen: true,
       });
       get().pushLog(`Workspace: ${name}`, 'success');
     } finally {
@@ -353,10 +432,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   backToProjects: async () => {
-    set({ loadingMessage: 'SCANNING PROJECTS...' });
+    set({ loadingMessage: 'Scanning projects...' });
     try {
       await window.api.closeProject();
-      set({ activeProject: null, isInputOpen: false });
+      set({ activeProject: null });
       const ws = get().workspacePath;
       if (ws) {
         const res = await window.api.listProjects(ws, false);
@@ -370,7 +449,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshSubfolders: async (forceRefresh = false, showSpinner = false) => {
     const active = get().activeProject;
     if (!active) return;
-    if (showSpinner) set({ loadingMessage: 'SYNCING FILES...' });
+    if (showSpinner) set({ loadingMessage: 'Syncing folders...' });
     try {
       const data = await window.api.listSubfolders(active.path, forceRefresh);
       set({
@@ -387,7 +466,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!active) return false;
     const res = await window.api.createSubfolder(active.path, relativePath);
     if (!res.ok || !res.data) {
-      get().pushLog(res.error || 'Could not create subfolder.', 'error');
+      const err = res.error || 'Could not create subfolder.';
+      get().pushLog(err, 'error');
+      get().pushToast(err, 'error');
       return false;
     }
 
@@ -402,7 +483,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ openNestedFolders: openArr });
     await window.api.saveOpenFolders(active.path, openArr);
     await get().refreshSubfolders(true, false);
-    get().pushLog(`Created Target: ${res.data.normalized}`);
+    get().pushLog(`Created folder: ${res.data.normalized}`);
     return true;
   },
 
@@ -432,10 +513,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   deletePath: async (targetPath, itemName, isProject) => {
     const res = await window.api.deletePath(targetPath);
     if (!res.ok) {
-      get().pushLog(res.error || 'Delete failed.', 'error');
+      const err = res.error || 'Delete failed.';
+      get().pushLog(err, 'error');
+      get().pushToast(err, 'error');
       return;
     }
     get().pushLog(`Moved '${itemName}' to Recycle Bin.`, 'warn');
+    get().pushToast(`Moved "${itemName}" to Recycle Bin`, 'info');
     if (isProject) {
       await get().loadProjects(true, true);
     } else {
@@ -444,7 +528,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshBins: async (forceRefresh = false, showSpinner = false) => {
-    if (showSpinner) set({ loadingMessage: 'SYNCING BINS...' });
+    if (showSpinner) set({ loadingMessage: 'Syncing Global bins...' });
     try {
       const bins = await window.api.getBins(forceRefresh);
       set({ bins });
@@ -456,18 +540,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   setBinsDirect: (bins) => set({ bins }),
 
   addBin: async () => {
-    const folder = await window.api.selectFolder('Select Folder for Global Bins');
+    const folder = await window.api.selectFolder('Select folder for Global bins');
     if (!folder) return;
-    set({ loadingMessage: 'SCANNING BIN...' });
+    set({ loadingMessage: 'Scanning bin...' });
     try {
       const res = await window.api.addBin(folder);
       if (!res.ok) {
-        get().pushLog(res.error || 'Could not add Global Bin.', 'warn');
+        const err = res.error || 'Could not add Global bin.';
+        get().pushLog(err, 'warn');
+        get().pushToast(err, 'warn');
         return;
       }
       const bins = await window.api.getBins(false);
       set({ bins });
-      get().pushLog(`Added Global Bin: ${res.data?.name ?? folder}`, 'success');
+      get().pushLog(`Added Global bin: ${res.data?.name ?? folder}`, 'success');
+      get().pushToast(`Added "${res.data?.name ?? 'folder'}" to Global bins`, 'success');
     } finally {
       set({ loadingMessage: null });
     }
@@ -499,9 +586,6 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   runDownload: async (targetSubfolder, isAbsolute = false) => {
     const state = get();
-    if (!state.isOutputOpen && state.settings.autoOutput) {
-      set({ isOutputOpen: true });
-    }
 
     const req = {
       targetSubfolder,
@@ -514,10 +598,49 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (!req.stagedFile && !req.url) {
       state.pushLog('No valid link or file provided.', 'warn');
+      state.pushToast('Paste a link or stage a file first', 'warn');
+      set({ isDockOpen: true });
       return;
     }
 
-    set({ linksInput: '', customNameInput: '', stagedFile: null });
-    await window.api.runDownload(req);
+    const targetName = isAbsolute
+      ? targetSubfolder.split(/[\\/]/).filter(Boolean).pop() || targetSubfolder
+      : targetSubfolder;
+
+    const kind: ActivityJob['kind'] = req.stagedFile
+      ? req.stagedFile.toLowerCase().endsWith('.zip')
+        ? 'zip'
+        : 'file'
+      : 'url';
+
+    const label = req.stagedFile
+      ? state.stagedFile?.name || req.stagedFile.split(/[\\/]/).pop() || 'Local file'
+      : req.customName || req.url;
+
+    const job: ActivityJob = {
+      id: `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      label,
+      targetName,
+      kind,
+      status: 'running',
+      progress: 0,
+      startedAt: Date.now(),
+    };
+
+    set((s) => ({
+      linksInput: '',
+      customNameInput: '',
+      stagedFile: null,
+      isDockOpen: true,
+      dockTab: s.settings.autoOutput ? 'output' : 'queue',
+      jobs: [job, ...s.jobs].slice(0, 30),
+    }));
+
+    const res = await window.api.runDownload(req);
+    if (!res.ok) {
+      set((s) => ({
+        jobs: s.jobs.map((j) => (j.id === job.id ? { ...j, status: 'error' } : j)),
+      }));
+    }
   },
 }));

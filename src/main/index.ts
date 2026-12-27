@@ -196,7 +196,7 @@ async function bootstrap(): Promise<void> {
       minWidth: 950,
       minHeight: 650,
       show: !isSmokeTest,
-      backgroundColor: '#050505',
+      backgroundColor: '#0d0e10',
       title: 'Media Manager',
       icon: fs.existsSync(iconCandidate) ? iconCandidate : undefined,
       autoHideMenuBar: true,
@@ -234,7 +234,7 @@ async function bootstrap(): Promise<void> {
               return { hasApi, hasNode, title, heading };
             })()
           `);
-          if (!check.hasApi || check.hasNode || check.heading !== 'MEDIA MANAGER') {
+          if (!check.hasApi || check.hasNode || check.heading.trim().toLowerCase() !== 'media manager') {
             console.error('SMOKE_TEST_FAIL:', JSON.stringify(check));
             app.exit(1);
             return;

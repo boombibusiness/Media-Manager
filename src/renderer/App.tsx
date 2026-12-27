@@ -3,13 +3,14 @@ import { useAppStore } from './store/useAppStore';
 import { LoadingOverlay } from './components/common/LoadingOverlay';
 import { ConfirmModal } from './components/common/ConfirmModal';
 import { ImageLightbox } from './components/common/ImageLightbox';
-import { GlobalBinsPanel } from './components/panels/GlobalBinsPanel';
-import { OutputPanel } from './components/panels/OutputPanel';
-import { MediaInputPanel } from './components/panels/MediaInputPanel';
+import { ToastHost } from './components/common/ToastHost';
+import { Sidebar } from './components/layout/Sidebar';
+import { BottomDock } from './components/layout/BottomDock';
 import { WorkspaceSetup } from './components/projects/WorkspaceSetup';
 import { ProjectList } from './components/projects/ProjectList';
 import { FolderTree } from './components/projects/FolderTree';
 import { MediaLogsView } from './components/logs/MediaLogsView';
+import { HotlinksView } from './components/hotlinks/HotlinksView';
 import { ProjectNotesModal } from './components/notes/ProjectNotesModal';
 import { SettingsModal } from './components/settings/SettingsModal';
 
@@ -22,10 +23,8 @@ export const App: React.FC = () => {
   const setBinsDirect = useAppStore((s) => s.setBinsDirect);
 
   const activeTab = useAppStore((s) => s.activeTab);
-  const setActiveTab = useAppStore((s) => s.setActiveTab);
   const workspaceReady = useAppStore((s) => s.workspaceReady);
   const activeProject = useAppStore((s) => s.activeProject);
-  const setShowSettings = useAppStore((s) => s.setShowSettings);
 
   useEffect(() => {
     initialize();
@@ -62,11 +61,7 @@ export const App: React.FC = () => {
         types.includes('text/uri-list') ||
         types.includes('text/html');
       const target = e.target as HTMLElement | null;
-      if (
-        isFileOrLink &&
-        target?.id !== 'dropZone' &&
-        target?.id !== 'links'
-      ) {
+      if (isFileOrLink && target?.id !== 'dropZone' && target?.id !== 'links') {
         e.preventDefault();
       }
     };
@@ -86,61 +81,36 @@ export const App: React.FC = () => {
   }, [initialize, appendLogEvent, setProgress, loadProjects, refreshSubfolders, setBinsDirect]);
 
   return (
-    <>
-      <div className="halftone-overlay" />
+    <div className="h-screen w-screen flex overflow-hidden bg-[#0d0e10] text-[#eceef2]">
+      {/* Fixed Left Sidebar (Nav + Integrated Global Bins + Settings) */}
+      <Sidebar />
+
+      {/* Right Column: Main Workspace + Collapsible Bottom Dock */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {activeTab === 'logs' ? (
+            <MediaLogsView />
+          ) : activeTab === 'hotlinks' ? (
+            <HotlinksView />
+          ) : !workspaceReady ? (
+            <WorkspaceSetup />
+          ) : activeProject ? (
+            <FolderTree />
+          ) : (
+            <ProjectList />
+          )}
+        </main>
+
+        <BottomDock />
+      </div>
+
+      {/* Overlays & Modals */}
+      <ToastHost />
       <LoadingOverlay />
       <ImageLightbox />
       <ConfirmModal />
       <SettingsModal />
       <ProjectNotesModal />
-
-      <button
-        type="button"
-        id="settingsBtn"
-        onClick={() => setShowSettings(true)}
-        title="Open App Settings"
-      >
-        ⚙️
-      </button>
-
-      <GlobalBinsPanel />
-      <OutputPanel />
-      <MediaInputPanel />
-
-      <div className="app-container">
-        <h1>MEDIA MANAGER</h1>
-
-        <div className="main-tabs">
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'downloader' ? 'active' : ''}`}
-            onClick={() => setActiveTab('downloader')}
-          >
-            MEDIA DOWNLOADER
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'logs' ? 'active' : ''}`}
-            onClick={() => setActiveTab('logs')}
-          >
-            MEDIA LOGS
-          </button>
-        </div>
-
-        {activeTab === 'logs' ? (
-          <MediaLogsView />
-        ) : (
-          <div id="downloaderView">
-            {!workspaceReady ? (
-              <WorkspaceSetup />
-            ) : activeProject ? (
-              <FolderTree />
-            ) : (
-              <ProjectList />
-            )}
-          </div>
-        )}
-      </div>
-    </>
+    </div>
   );
 };
