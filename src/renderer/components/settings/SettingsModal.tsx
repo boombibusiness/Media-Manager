@@ -1,42 +1,69 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowUpCircle,
   BookOpen,
+  Check,
+  Copy,
   Download,
   ExternalLink,
   FolderOpen,
+  FolderTree as FolderTreeIcon,
   HelpCircle,
   Info,
   KeyRound,
+  Pencil,
+  Plus,
+  RefreshCw,
   SlidersHorizontal,
+  Star,
+  Trash2,
   X,
 } from 'lucide-react';
-import type { BrowserOption, VideoQualityOption } from '../../../shared/types';
-import { useAppStore } from '../../store/useAppStore';
-
-type SettingsSection = 'general' | 'downloads' | 'auth' | 'about';
+import type {
+  BrowserOption,
+  ClipboardListenerMode,
+  ProjectTemplate,
+  VideoQualityOption,
+} from '../../../shared/types';
+import { useAppStore, type SettingsSection } from '../../store/useAppStore';
 
 export const SettingsModal: React.FC = () => {
   const showSettings = useAppStore((s) => s.showSettings);
   const setShowSettings = useAppStore((s) => s.setShowSettings);
+  const section = useAppStore((s) => s.settingsSection);
+  const setSection = useAppStore((s) => s.setSettingsSection);
+  const appVersion = useAppStore((s) => s.appVersion);
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const templates = useAppStore((s) => s.templates);
+  const defaultTemplateId = useAppStore((s) => s.defaultTemplateId);
+  const saveTemplates = useAppStore((s) => s.saveTemplates);
+  const updateInfo = useAppStore((s) => s.updateInfo);
+  const checkingUpdates = useAppStore((s) => s.checkingUpdates);
+  const checkForUpdates = useAppStore((s) => s.checkForUpdates);
+  const setShowUpdateModal = useAppStore((s) => s.setShowUpdateModal);
   const helpModal = useAppStore((s) => s.helpModal);
   const setHelpModal = useAppStore((s) => s.setHelpModal);
   const pushLog = useAppStore((s) => s.pushLog);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [section, setSection] = useState<SettingsSection>('general');
+  // Template editor state
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
+  const [templateName, setTemplateName] = useState('');
+  const [templateFoldersText, setTemplateFoldersText] = useState('');
+  const [templateError, setTemplateError] = useState('');
 
   useEffect(() => {
     if (!showSettings && !helpModal) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (helpModal) setHelpModal(null);
+      else if (editingTemplateId) setEditingTemplateId(null);
       else if (showSettings) setShowSettings(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [showSettings, helpModal, setHelpModal, setShowSettings]);
+  }, [showSettings, helpModal, editingTemplateId, setHelpModal, setShowSettings]);
 
   const isCookieOverridden = Boolean((settings.manualCookiePath || '').trim());
   const cookieFileName = isCookieOverridden
@@ -57,11 +84,74 @@ export const SettingsModal: React.FC = () => {
     if (!res.ok && res.error) pushLog(res.error, 'warn');
   };
 
+  const startNewTemplate = () => {
+    setEditingTemplateId('__new__');
+    setTemplateName('');
+    setTemplateFoldersText('');
+    setTemplateError('');
+  };
+
+  const startEditTemplate = (tpl: ProjectTemplate) => {
+    setEditingTemplateId(tpl.id);
+    setTemplateName(tpl.name);
+    setTemplateFoldersText(tpl.folders.join('\n'));
+    setTemplateError('');
+  };
+
+  const handleDuplicateTemplate = async (tpl: ProjectTemplate) => {
+    const copy: ProjectTemplate = {
+      id: `tpl_${Date.now().toString(36)}`,
+      name: `${tpl.name} (Copy)`,
+      folders: [...tpl.folders],
+      builtIn: false,
+    };
+    await saveTemplates([...templates, copy], defaultTemplateId);
+    pushToast(`Duplicated "${tpl.name}"`, 'success');
+  };
+
+  const handleDeleteTemplate = async (id: string) => {
+    const remaining = templates.filter((t) => t.id !== id);
+    const nextDefault = defaultTemplateId === id ? remaining[0]?.id || 'empty' : defaultTemplateId;
+    await saveTemplates(remaining, nextDefault);
+  };
+
+  const handleSaveTemplateForm = async () => {
+    const name = templateName.trim();
+    if (!name) {
+      setTemplateError('Template name is required.');
+      return;
+    }
+    const folders = templateFoldersText
+      .split(/\r?\n/)
+      .map((l) => l.trim().replace(/\\/g, '/'))
+      .filter(Boolean);
+
+    if (editingTemplateId === '__new__') {
+      const created: ProjectTemplate = {
+        id: `tpl_${Date.now().toString(36)}`,
+        name,
+        folders,
+        builtIn: false,
+      };
+      await saveTemplates([...templates, created], defaultTemplateId);
+      pushToast(`Created template "${name}"`, 'success');
+    } else if (editingTemplateId) {
+      const next = templates.map((t) =>
+        t.id === editingTemplateId ? { ...t, name, folders } : t
+      );
+      await saveTemplates(next, defaultTemplateId);
+      pushToast(`Updated template "${name}"`, 'success');
+    }
+    setEditingTemplateId(null);
+    setTemplateError('');
+  };
+
   const navItems: Array<{ id: SettingsSection; label: string; icon: React.ReactNode }> = [
     { id: 'general', label: 'General', icon: <SlidersHorizontal size={14} /> },
     { id: 'downloads', label: 'Downloads', icon: <Download size={14} /> },
     { id: 'auth', label: 'Authentication', icon: <KeyRound size={14} /> },
-    { id: 'about', label: 'Help & info', icon: <Info size={14} /> },
+    { id: 'templates', label: 'Templates', icon: <FolderTreeIcon size={14} /> },
+    { id: 'about', label: 'Help & updates', icon: <Info size={14} /> },
   ];
 
   return (
@@ -74,10 +164,10 @@ export const SettingsModal: React.FC = () => {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-[720px] max-w-[92vw] h-[540px] max-h-[88vh] rounded-xl bg-[#131518] border border-[#242830] shadow-2xl flex overflow-hidden"
+            className="w-[750px] max-w-[92vw] h-[570px] max-h-[88vh] rounded-xl bg-[#131518] border border-[#242830] shadow-2xl flex overflow-hidden"
           >
             {/* Left Settings Navigation */}
-            <aside className="w-[188px] shrink-0 bg-[#101215] border-r border-[#242830] p-3 flex flex-col">
+            <aside className="w-[192px] shrink-0 bg-[#101215] border-r border-[#242830] p-3 flex flex-col">
               <div className="px-2.5 pt-1 pb-3 text-[13.5px] font-semibold text-[#eceef2]">
                 Settings
               </div>
@@ -86,7 +176,10 @@ export const SettingsModal: React.FC = () => {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setSection(item.id)}
+                    onClick={() => {
+                      setSection(item.id);
+                      setEditingTemplateId(null);
+                    }}
                     className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] font-medium border transition-colors cursor-pointer text-left ${
                       section === item.id
                         ? 'bg-[#aec6cf]/12 text-[#eceef2] border-[#aec6cf]/25'
@@ -120,78 +213,143 @@ export const SettingsModal: React.FC = () => {
 
               <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 flex flex-col divide-y divide-[#242830]/80">
                 {section === 'general' && (
-                  <>
-                    <SettingToggleRow
-                      label="Keep window always on top"
-                      description="Pin Media Manager above editing apps like After Effects or Premiere."
-                      checked={settings.alwaysOnTop}
-                      onChange={(checked) => updateSettings({ alwaysOnTop: checked })}
-                    />
-                    <SettingToggleRow
-                      label="Isolate media (single photo or video)"
-                      description="Download only the referenced item from multi-media X/Twitter or Instagram posts."
-                      checked={settings.isolate}
-                      onChange={(checked) => updateSettings({ isolate: checked })}
-                    />
-                    <SettingToggleRow
-                      label="Bring opened folders to front"
-                      description="Launch File Explorer in foreground when opening a project or bin."
-                      checked={settings.focusExp}
-                      onChange={(checked) => updateSettings({ focusExp: checked })}
-                    />
-                    <SettingToggleRow
-                      label="Auto-switch dock to output log"
-                      description="Focus the Output log tab automatically whenever a download starts."
-                      checked={settings.autoOutput}
-                      onChange={(checked) => updateSettings({ autoOutput: checked })}
-                    />
-                    <SettingToggleRow
-                      label="Copy local files instead of moving"
-                      description="Keep original local files in place when sending them to a folder."
-                      checked={settings.copyFiles}
-                      onChange={(checked) => updateSettings({ copyFiles: checked })}
-                    />
-                    <SettingToggleRow
-                      label="Auto-delete extracted ZIPs"
-                      description="Remove source .zip archives after extraction completes cleanly."
-                      checked={settings.autoDelZip}
-                      onChange={(checked) => updateSettings({ autoDelZip: checked })}
-                    />
-                    <div className="py-3.5 flex items-center justify-between gap-4">
-                      <div>
-                        <div className="text-[13px] font-medium text-[#eceef2]">
-                          Global bin auto-sync limits
-                        </div>
-                        <div className="text-[11.5px] text-[#656e7c] mt-0.5">
-                          Bins above these thresholds switch to manual refresh to prevent lag.
-                        </div>
+                  <div className="py-2 flex flex-col gap-5 !border-t-0">
+                    {/* Subcategory 1: Window & interface */}
+                    <div>
+                      <div className="text-[11.5px] font-semibold text-[#aec6cf] mb-1">
+                        Window &amp; interface
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <label className="flex items-center gap-1.5 text-[11.5px] text-[#9aa3af]">
-                          <span>Files</span>
-                          <input
-                            type="number"
-                            className="mm-input w-[72px] py-1 px-2 text-[12px] tabular-nums"
-                            value={settings.syncLimitFiles}
-                            onChange={(e) =>
-                              updateSettings({ syncLimitFiles: Number(e.target.value) || 2000 })
-                            }
-                          />
-                        </label>
-                        <label className="flex items-center gap-1.5 text-[11.5px] text-[#9aa3af]">
-                          <span>MB</span>
-                          <input
-                            type="number"
-                            className="mm-input w-[76px] py-1 px-2 text-[12px] tabular-nums"
-                            value={settings.syncLimitMB}
-                            onChange={(e) =>
-                              updateSettings({ syncLimitMB: Number(e.target.value) || 5000 })
-                            }
-                          />
-                        </label>
+                      <div className="divide-y divide-[#242830]/80">
+                        <SettingToggleRow
+                          label="Keep window always on top"
+                          description="Pin Media Manager above editing apps like After Effects or Premiere."
+                          checked={settings.alwaysOnTop}
+                          onChange={(checked) => updateSettings({ alwaysOnTop: checked })}
+                        />
+                        <SettingToggleRow
+                          label="Bring opened folders to front"
+                          description="Launch File Explorer in foreground when opening a project or bin."
+                          checked={settings.focusExp}
+                          onChange={(checked) => updateSettings({ focusExp: checked })}
+                        />
+                        <SettingToggleRow
+                          label="Auto-switch dock to output log"
+                          description="Focus the Output log tab automatically whenever a URL download starts."
+                          checked={settings.autoOutput}
+                          onChange={(checked) => updateSettings({ autoOutput: checked })}
+                        />
                       </div>
                     </div>
-                  </>
+
+                    {/* Subcategory 2: Capture & input */}
+                    <div className="pt-4 border-t border-[#242830]">
+                      <div className="text-[11.5px] font-semibold text-[#aec6cf] mb-1">
+                        Capture &amp; input
+                      </div>
+                      <div className="divide-y divide-[#242830]/80">
+                        <SettingToggleRow
+                          label="Clipboard URL listener"
+                          description="Watch your clipboard for supported media links (YouTube, X, Instagram, TikTok, Reddit, Pinterest, Weverse)."
+                          checked={settings.clipboardListener}
+                          onChange={(checked) => updateSettings({ clipboardListener: checked })}
+                        />
+                        <div className="py-3 flex items-center justify-between gap-4">
+                          <div>
+                            <div className="text-[13px] font-medium text-[#eceef2]">
+                              Clipboard listener behavior
+                            </div>
+                            <div className="text-[11.5px] text-[#656e7c] mt-0.5">
+                              Show a quick toast prompt or populate the link input automatically.
+                            </div>
+                          </div>
+                          <select
+                            className="mm-select w-[190px] shrink-0"
+                            value={settings.clipboardMode}
+                            onChange={(e) =>
+                              updateSettings({
+                                clipboardMode: e.target.value as ClipboardListenerMode,
+                              })
+                            }
+                          >
+                            <option value="notify">Notify &amp; one-click stage</option>
+                            <option value="autofill">Auto-fill media input</option>
+                          </select>
+                        </div>
+                        <SettingToggleRow
+                          label="Isolate media (single photo or video)"
+                          description="Download only the referenced item from multi-media X/Twitter or Instagram posts."
+                          checked={settings.isolate}
+                          onChange={(checked) => updateSettings({ isolate: checked })}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Subcategory 3: File management */}
+                    <div className="pt-4 border-t border-[#242830]">
+                      <div className="text-[11.5px] font-semibold text-[#aec6cf] mb-1">
+                        File management
+                      </div>
+                      <div className="divide-y divide-[#242830]/80">
+                        <SettingToggleRow
+                          label="Copy local files instead of moving"
+                          description="Keep original local files in place when sending them to a folder."
+                          checked={settings.copyFiles}
+                          onChange={(checked) => updateSettings({ copyFiles: checked })}
+                        />
+                        <SettingToggleRow
+                          label="Skip ZIP extraction (move/copy ZIPs as-is)"
+                          description="Transfer .zip files like normal files instead of extracting their contents."
+                          checked={settings.skipZipExtraction}
+                          onChange={(checked) => updateSettings({ skipZipExtraction: checked })}
+                        />
+                        <SettingToggleRow
+                          label="Auto-delete extracted ZIPs"
+                          description={
+                            settings.skipZipExtraction
+                              ? 'Ignored while Skip ZIP extraction is enabled.'
+                              : 'Remove source .zip archives only after streaming extraction finishes with zero errors.'
+                          }
+                          checked={settings.autoDelZip}
+                          disabled={settings.skipZipExtraction}
+                          onChange={(checked) => updateSettings({ autoDelZip: checked })}
+                        />
+                        <div className="py-3 flex items-center justify-between gap-4">
+                          <div>
+                            <div className="text-[13px] font-medium text-[#eceef2]">
+                              Global bin auto-sync limits
+                            </div>
+                            <div className="text-[11.5px] text-[#656e7c] mt-0.5">
+                              Bins above these thresholds switch to manual refresh to prevent lag.
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <label className="flex items-center gap-1.5 text-[11.5px] text-[#9aa3af]">
+                              <span>Files</span>
+                              <input
+                                type="number"
+                                className="mm-input w-[72px] py-1 px-2 text-[12px] tabular-nums"
+                                value={settings.syncLimitFiles}
+                                onChange={(e) =>
+                                  updateSettings({ syncLimitFiles: Number(e.target.value) || 2000 })
+                                }
+                              />
+                            </label>
+                            <label className="flex items-center gap-1.5 text-[11.5px] text-[#9aa3af]">
+                              <span>MB</span>
+                              <input
+                                type="number"
+                                className="mm-input w-[76px] py-1 px-2 text-[12px] tabular-nums"
+                                value={settings.syncLimitMB}
+                                onChange={(e) =>
+                                  updateSettings({ syncLimitMB: Number(e.target.value) || 5000 })
+                                }
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 )}
 
                 {section === 'downloads' && (
@@ -226,7 +384,7 @@ export const SettingsModal: React.FC = () => {
 
                     <SettingToggleRow
                       label="Audio only (MP3, best quality)"
-                      description="Extract audio stream as MP3 instead of downloading video."
+                      description="Extract audio stream as MP3 instead of downloading video. Mirrors the MP3 toggle in the bottom dock."
                       checked={settings.audioOnly}
                       onChange={(checked) =>
                         updateSettings({
@@ -342,8 +500,202 @@ export const SettingsModal: React.FC = () => {
                   </>
                 )}
 
+                {section === 'templates' && (
+                  <div className="py-3 flex flex-col gap-3 !border-t-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[12px] text-[#9aa3af] m-0">
+                        Automatically scaffold folders (including nested paths like{' '}
+                        <code>Raw/Fancams</code>) when creating a new project.
+                      </p>
+                      {!editingTemplateId && (
+                        <button
+                          type="button"
+                          className="mm-btn mm-btn-accent py-1.5 px-3 text-[12px] shrink-0"
+                          onClick={startNewTemplate}
+                        >
+                          <Plus size={13} />
+                          New template
+                        </button>
+                      )}
+                    </div>
+
+                    {editingTemplateId ? (
+                      <div className="rounded-lg bg-[#101215] border border-[#343a46] p-4 flex flex-col gap-3">
+                        <div className="text-[13px] font-semibold text-[#eceef2]">
+                          {editingTemplateId === '__new__' ? 'Create template' : 'Edit template'}
+                        </div>
+                        <div>
+                          <label className="block text-[11.5px] text-[#9aa3af] mb-1">
+                            Template name
+                          </label>
+                          <input
+                            type="text"
+                            autoFocus
+                            placeholder="e.g., MV Breakdown"
+                            value={templateName}
+                            onChange={(e) => {
+                              setTemplateName(e.target.value);
+                              setTemplateError('');
+                            }}
+                            className="mm-input text-[12.5px]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11.5px] text-[#9aa3af] mb-1">
+                            Folders (one path per line; use / for subfolders)
+                          </label>
+                          <textarea
+                            value={templateFoldersText}
+                            onChange={(e) => setTemplateFoldersText(e.target.value)}
+                            placeholder={'Raw/Fancams\nRaw/MV\nAudio\nOverlays\nExports'}
+                            className="mm-input h-[130px] resize-y font-mono text-[12px]"
+                          />
+                        </div>
+                        {templateError && (
+                          <div className="text-[12px] text-[#e06c75]">{templateError}</div>
+                        )}
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            className="mm-btn mm-btn-secondary py-1.5 px-3 text-[12px]"
+                            onClick={() => setEditingTemplateId(null)}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            className="mm-btn mm-btn-accent py-1.5 px-3.5 text-[12px]"
+                            onClick={handleSaveTemplateForm}
+                          >
+                            <Check size={13} />
+                            Save template
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-2">
+                        {templates.map((tpl) => {
+                          const isDefault = tpl.id === defaultTemplateId;
+                          return (
+                            <div
+                              key={tpl.id}
+                              className="rounded-lg bg-[#1a1d21] border border-[#242830] p-3 flex items-start justify-between gap-3"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-[13px] font-medium text-[#eceef2] truncate">
+                                    {tpl.name}
+                                  </span>
+                                  {tpl.builtIn && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#242830] text-[#9aa3af]">
+                                      Built-in
+                                    </span>
+                                  )}
+                                  {isDefault && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#aec6cf]/18 text-[#aec6cf] border border-[#aec6cf]/35">
+                                      Default
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11.5px] text-[#656e7c] mt-1 break-words">
+                                  {tpl.folders.length > 0
+                                    ? tpl.folders.join(' · ')
+                                    : 'No folders created'}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                {!isDefault && (
+                                  <button
+                                    type="button"
+                                    className="mm-icon-btn"
+                                    title="Set as default template"
+                                    onClick={() => saveTemplates(templates, tpl.id)}
+                                  >
+                                    <Star size={13} />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="mm-icon-btn"
+                                  title="Duplicate template"
+                                  onClick={() => handleDuplicateTemplate(tpl)}
+                                >
+                                  <Copy size={13} />
+                                </button>
+                                {!tpl.builtIn && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="mm-icon-btn"
+                                      title="Edit template"
+                                      onClick={() => startEditTemplate(tpl)}
+                                    >
+                                      <Pencil size={13} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="mm-icon-btn danger"
+                                      title="Delete template"
+                                      onClick={() => handleDeleteTemplate(tpl.id)}
+                                    >
+                                      <Trash2 size={13} />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {section === 'about' && (
-                  <div className="py-3 flex flex-col gap-4">
+                  <div className="py-3 flex flex-col gap-4 !border-t-0">
+                    {/* GitHub Releases Update Checker Card */}
+                    <div className="rounded-lg bg-[#101215] border border-[#242830] p-4 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold text-[#eceef2]">
+                          Media Manager v{appVersion}
+                        </div>
+                        <div className="text-[11.5px] text-[#656e7c] mt-0.5">
+                          {updateInfo?.hasUpdate
+                            ? `Version v${updateInfo.latestVersion} is available on GitHub.`
+                            : updateInfo?.checkedAt
+                              ? `Up to date · Last checked ${new Date(
+                                  updateInfo.checkedAt
+                                ).toLocaleDateString()}`
+                              : 'Checks boombibusiness/Media-Manager releases automatically.'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {updateInfo?.hasUpdate && (
+                          <button
+                            type="button"
+                            className="mm-btn mm-btn-accent py-1.5 px-3 text-[12px]"
+                            onClick={() => setShowUpdateModal(true)}
+                          >
+                            <ArrowUpCircle size={13} />
+                            View update
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="mm-btn mm-btn-secondary py-1.5 px-3 text-[12px]"
+                          disabled={checkingUpdates}
+                          onClick={() => checkForUpdates(true)}
+                        >
+                          <RefreshCw
+                            size={13}
+                            className={checkingUpdates ? 'animate-spin' : ''}
+                          />
+                          {checkingUpdates ? 'Checking...' : 'Check for updates'}
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="rounded-lg bg-[#101215] border border-[#242830] p-4 flex flex-col gap-3 text-[12.5px] text-[#9aa3af] leading-relaxed">
                       <div>
                         <div className="text-[#eceef2] font-medium mb-1">Video tutorial</div>
@@ -519,6 +871,7 @@ interface SettingToggleRowProps {
   label: string;
   description: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (checked: boolean) => void;
 }
 
@@ -526,9 +879,14 @@ const SettingToggleRow: React.FC<SettingToggleRowProps> = ({
   label,
   description,
   checked,
+  disabled = false,
   onChange,
 }) => (
-  <label className="py-3.5 flex items-center justify-between gap-4 cursor-pointer">
+  <label
+    className={`py-3 flex items-center justify-between gap-4 ${
+      disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+    }`}
+  >
     <div>
       <div className="text-[13px] font-medium text-[#eceef2]">{label}</div>
       <div className="text-[11.5px] text-[#656e7c] mt-0.5">{description}</div>
@@ -537,7 +895,10 @@ const SettingToggleRow: React.FC<SettingToggleRowProps> = ({
       type="checkbox"
       className="mm-checkbox shrink-0"
       checked={checked}
-      onChange={(e) => onChange(e.target.checked)}
+      disabled={disabled}
+      onChange={(e) => {
+        if (!disabled) onChange(e.target.checked);
+      }}
     />
   </label>
 );

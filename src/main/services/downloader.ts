@@ -5,16 +5,23 @@ import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
 import https from 'node:https';
-import type { AppSettings, BrowserOption, DownloadRequest, LogMessageEvent } from '../../shared/types';
+import type {
+  AppSettings,
+  BrowserOption,
+  DownloadRequest,
+  JobUpdateEvent,
+  LogMessageEvent,
+} from '../../shared/types';
 import {
   getBundledBinDir,
   getUniqueFilePath,
-  isSamePath,
   resolveBinaryPath,
   sanitizeCustomName,
   type BinaryLocatorOptions,
 } from './paths';
 import { ProcessRegistry } from './process-registry';
+import { extractZipStreaming } from './archive';
+import { shouldExtractZip, transferFileStreaming } from './transfer';
 
 export type PlatformKind = 'youtube' | 'tiktok' | 'reddit' | 'twitter' | 'instagram' | 'generic';
 
@@ -26,7 +33,8 @@ export interface ParsedMediaUrl {
 
 export interface DownloaderCallbacks {
   onLog: (message: string, type?: LogMessageEvent['type']) => void;
-  onProgress: (percent: number) => void;
+  onProgress: (percent: number, jobId?: string) => void;
+  onJobUpdate: (event: JobUpdateEvent) => void;
   onTargetUpdated: (targetDir: string, isAbsolute: boolean) => void;
 }
 
@@ -294,6 +302,8 @@ export class DownloaderService {
   private readonly callbacks: DownloaderCallbacks;
   private readonly waitForBinaryUpdates: () => Promise<void>;
   private isRedditBusy = false;
+  private activeAbortControllers = new Set<AbortController>();
+  private transferQueueTail: Promise<void> = Promise.resolve();
 
   constructor(
     binaryOptions: BinaryLocatorOptions,
@@ -305,6 +315,13 @@ export class DownloaderService {
     this.registry = registry;
     this.callbacks = callbacks;
     this.waitForBinaryUpdates = waitForBinaryUpdates;
+  }
+
+  cancelActiveTransfers(): void {
+    for (const ac of Array.from(this.activeAbortControllers)) {
+      ac.abort();
+    }
+    this.activeAbortControllers.clear();
   }
 
   private getBin(name: 'yt-dlp' | 'gallery-dl'): string {
@@ -329,7 +346,6 @@ export class DownloaderService {
           `Manual cookie file no longer exists at ${manualCookiePath} - re-select it in Settings.`
         );
       }
-      // Always use a disposable copy so yt-dlp/gallery-dl never overwrites user's cookies.txt
       const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mm_cookie_'));
       const tmpCookie = path.join(tmpDir, 'cookies.txt');
       await fsp.copyFile(manualCookiePath, tmpCookie);
@@ -348,9 +364,33 @@ export class DownloaderService {
     };
   }
 
+  private emitJobProgress(jobId: string | undefined, percent: number): void {
+    this.callbacks.onProgress(percent, jobId);
+    if (jobId) {
+      this.callbacks.onJobUpdate({
+        jobId,
+        status: percent >= 100 ? 'done' : 'running',
+        progress: percent,
+      });
+    }
+  }
+
+  private emitJobDone(jobId: string | undefined, ok: boolean, detail?: string): void {
+    this.callbacks.onProgress(100, jobId);
+    if (jobId) {
+      this.callbacks.onJobUpdate({
+        jobId,
+        status: ok ? 'done' : 'error',
+        progress: ok ? 100 : 0,
+        detail,
+      });
+    }
+  }
+
   private attachStreamHandlers(
     proc: ReturnType<typeof spawn>,
-    isGallery = false
+    isGallery = false,
+    jobId?: string
   ): void {
     proc.stdout?.on('data', (d: Buffer) => {
       const text = d.toString().trim();
@@ -359,7 +399,7 @@ export class DownloaderService {
         this.callbacks.onLog(text);
       } else {
         const pMatch = text.match(/\[download\]\s+(\d+\.?\d*)%/);
-        if (pMatch) this.callbacks.onProgress(parseFloat(pMatch[1]));
+        if (pMatch) this.emitJobProgress(jobId, parseFloat(pMatch[1]));
         if (text.includes('[download]') && !text.includes('Destination')) {
           this.callbacks.onLog(text);
         }
@@ -388,7 +428,8 @@ export class DownloaderService {
     items: RedditMediaItem[],
     targetDir: string,
     customName: string,
-    postId: string
+    postId: string,
+    jobId?: string
   ): Promise<number> {
     if (items.length > 1) {
       this.callbacks.onLog(
@@ -433,7 +474,7 @@ export class DownloaderService {
         const destPath = await getUniqueFilePath(targetDir, `${baseName}.${ext}`);
         await fsp.writeFile(destPath, buf);
         completed++;
-        this.callbacks.onProgress(Math.round((completed / items.length) * 100));
+        this.emitJobProgress(jobId, Math.round((completed / items.length) * 100));
         this.callbacks.onLog(destPath);
       }
     };
@@ -453,20 +494,36 @@ export class DownloaderService {
 
     if (!targetDir || !fs.existsSync(targetDir)) {
       this.callbacks.onLog(`Target directory does not exist: ${targetDir}`, 'error');
+      this.emitJobDone(req.jobId, false, 'Target directory missing');
       return;
     }
 
-    this.callbacks.onProgress(0);
+    this.callbacks.onProgress(0, req.jobId);
 
-    // 1. Local file or ZIP staging
-    if (req.stagedFile) {
-      await this.handleStagedFile(req.stagedFile, targetDir, req.isAbsolute, settings);
+    // 1. Multi-file or single staged local file / ZIP queue
+    const fileBatch =
+      req.stagedFiles && req.stagedFiles.length > 0
+        ? req.stagedFiles
+        : req.stagedFile
+          ? [
+              {
+                jobId: req.jobId || `file_${Date.now()}`,
+                path: req.stagedFile,
+                name: path.basename(req.stagedFile),
+                isZip: req.stagedFile.toLowerCase().endsWith('.zip'),
+              },
+            ]
+          : [];
+
+    if (fileBatch.length > 0) {
+      this.enqueueStagedFileBatch(fileBatch, targetDir, req.isAbsolute, settings);
       return;
     }
 
     const rawUrl = (req.url || '').trim();
     if (!rawUrl) {
       this.callbacks.onLog('No valid link or file provided.', 'warn');
+      this.emitJobDone(req.jobId, false, 'No input');
       return;
     }
 
@@ -480,6 +537,7 @@ export class DownloaderService {
       cookieCtx = await this.prepareCookieArgs(settings);
     } catch (err) {
       this.callbacks.onLog((err as Error).message, 'error');
+      this.emitJobDone(req.jobId, false, (err as Error).message);
       return;
     }
 
@@ -511,11 +569,11 @@ export class DownloaderService {
           parsed.cleanUrl,
         ])
       );
-      this.attachStreamHandlers(proc, false);
+      this.attachStreamHandlers(proc, false, req.jobId);
       proc.on('close', (code) => {
         cookieCtx.cleanup().catch(() => {});
         if (code === 0) this.callbacks.onLog('Download complete!', 'success');
-        this.callbacks.onProgress(100);
+        this.emitJobDone(req.jobId, code === 0);
         this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
       });
       return;
@@ -536,11 +594,11 @@ export class DownloaderService {
           parsed.cleanUrl,
         ])
       );
-      this.attachStreamHandlers(proc, false);
+      this.attachStreamHandlers(proc, false, req.jobId);
       proc.on('close', (code) => {
         cookieCtx.cleanup().catch(() => {});
         if (code === 0) this.callbacks.onLog('TikTok Download complete!', 'success');
-        this.callbacks.onProgress(100);
+        this.emitJobDone(req.jobId, code === 0);
         this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
       });
       return;
@@ -553,6 +611,7 @@ export class DownloaderService {
           'A Reddit download is already in progress - please wait for it to finish.',
           'warn'
         );
+        this.emitJobDone(req.jobId, false, 'Reddit busy');
         return;
       }
       this.isRedditBusy = true;
@@ -566,16 +625,17 @@ export class DownloaderService {
           [{ primary: directImgUrl, backup: null }],
           targetDir,
           customName,
-          redditPostId
+          redditPostId,
+          req.jobId
         )
           .then(() => {
             this.callbacks.onLog('Media sync complete.', 'success');
-            this.callbacks.onProgress(100);
+            this.emitJobDone(req.jobId, true);
             this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
           })
           .catch((err) => {
             this.callbacks.onLog(`Reddit image download failed: ${(err as Error).message}`, 'error');
-            this.callbacks.onProgress(100);
+            this.emitJobDone(req.jobId, false, (err as Error).message);
           })
           .finally(() => {
             this.isRedditBusy = false;
@@ -611,7 +671,7 @@ export class DownloaderService {
       proc.stdout?.on('data', (d: Buffer) => {
         const text = d.toString().trim();
         const pMatch = text.match(/\[download\]\s+(\d+\.?\d*)%/);
-        if (pMatch) this.callbacks.onProgress(parseFloat(pMatch[1]));
+        if (pMatch) this.emitJobProgress(req.jobId, parseFloat(pMatch[1]));
         if (text.includes('[download]') && !text.includes('Destination')) {
           this.callbacks.onLog(text);
         }
@@ -638,24 +698,33 @@ export class DownloaderService {
         cookieCtx.cleanup().catch(() => {});
         fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
         this.callbacks.onLog(`Process Error: ${err.message}`, 'error');
+        this.emitJobDone(req.jobId, false, err.message);
       });
 
       proc.on('close', async (ytCode) => {
         try {
           if (ytCode === 0) {
             this.callbacks.onLog('Reddit video download complete!', 'success');
-            this.callbacks.onProgress(100);
+            this.emitJobDone(req.jobId, true);
             this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
           } else {
             let items = extractRedditImagesFromDumps(tmpDir, redditStderr);
+            let ok = false;
             if (items.length > 0) {
               if (parsed.index && settings.isolate) {
                 const idx = parseInt(parsed.index, 10) - 1;
                 if (items[idx]) items = [items[idx]];
               }
               try {
-                await this.downloadRedditImagesDirect(items, targetDir, customName, redditPostId);
+                await this.downloadRedditImagesDirect(
+                  items,
+                  targetDir,
+                  customName,
+                  redditPostId,
+                  req.jobId
+                );
                 this.callbacks.onLog('Media sync complete.', 'success');
+                ok = true;
               } catch (err) {
                 this.callbacks.onLog(
                   `Reddit image download failed: ${(err as Error).message}`,
@@ -673,7 +742,7 @@ export class DownloaderService {
                 'error'
               );
             }
-            this.callbacks.onProgress(100);
+            this.emitJobDone(req.jobId, ok);
             this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
           }
         } finally {
@@ -685,7 +754,6 @@ export class DownloaderService {
       return;
     }
 
-    // X/Twitter, Instagram, Weverse, Pinterest, and all other platforms
     if (parsed.index && settings.isolate) {
       const proc = this.registry.track(
         spawn(gallerydl, [
@@ -699,7 +767,7 @@ export class DownloaderService {
           parsed.cleanUrl,
         ])
       );
-      this.attachStreamHandlers(proc, true);
+      this.attachStreamHandlers(proc, true, req.jobId);
       proc.on('close', (code) => {
         cookieCtx.cleanup().catch(() => {});
         if (code === 0) {
@@ -710,7 +778,7 @@ export class DownloaderService {
             'error'
           );
         }
-        this.callbacks.onProgress(100);
+        this.emitJobDone(req.jobId, code === 0);
         this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
       });
       return;
@@ -727,7 +795,7 @@ export class DownloaderService {
         parsed.cleanUrl,
       ])
     );
-    this.attachStreamHandlers(proc, false);
+    this.attachStreamHandlers(proc, false, req.jobId);
     proc.on('close', () => {
       const gProc = this.registry.track(
         spawn(gallerydl, [
@@ -741,7 +809,7 @@ export class DownloaderService {
           parsed.cleanUrl,
         ])
       );
-      this.attachStreamHandlers(gProc, true);
+      this.attachStreamHandlers(gProc, true, req.jobId);
       gProc.on('close', (code) => {
         cookieCtx.cleanup().catch(() => {});
         if (code === 0) {
@@ -752,103 +820,107 @@ export class DownloaderService {
             'error'
           );
         }
-        this.callbacks.onProgress(100);
+        this.emitJobDone(req.jobId, code === 0);
         this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
       });
     });
   }
 
-  private async handleStagedFile(
-    stagedFile: string,
+  private enqueueStagedFileBatch(
+    items: Array<{ jobId: string; path: string; name: string; isZip: boolean }>,
     targetDir: string,
     isAbsolute: boolean,
     settings: AppSettings
-  ): Promise<void> {
-    if (!fs.existsSync(stagedFile)) {
-      this.callbacks.onLog(`Staged file no longer exists: ${stagedFile}`, 'error');
-      return;
+  ): void {
+    for (const item of items) {
+      this.callbacks.onJobUpdate({
+        jobId: item.jobId,
+        status: 'queued',
+        progress: 0,
+      });
     }
 
-    this.callbacks.onLog(`Processing file to [${path.basename(targetDir)}]...`);
+    this.transferQueueTail = this.transferQueueTail
+      .catch(() => {})
+      .then(async () => {
+        let anySucceeded = false;
+        for (const item of items) {
+          const ok = await this.processOneStagedFile(item, targetDir, settings);
+          if (ok) anySucceeded = true;
+        }
+        if (anySucceeded) {
+          this.callbacks.onTargetUpdated(targetDir, isAbsolute);
+        }
+      });
+  }
 
-    if (stagedFile.toLowerCase().endsWith('.zip')) {
-      // Phase 1 parity with properly escaped PowerShell single quotes & real exit code check
-      // (Replaced with streaming yauzl ZIP extractor in Phase 3)
-      const escapedZip = stagedFile.replace(/'/g, "''");
-      const escapedDest = targetDir.replace(/'/g, "''");
-      const psCmd = `Expand-Archive -LiteralPath '${escapedZip}' -DestinationPath '${escapedDest}' -Force`;
+  private async processOneStagedFile(
+    item: { jobId: string; path: string; name: string; isZip: boolean },
+    targetDir: string,
+    settings: AppSettings
+  ): Promise<boolean> {
+    if (!fs.existsSync(item.path)) {
+      this.callbacks.onLog(`Staged file no longer exists: ${item.path}`, 'error');
+      this.emitJobDone(item.jobId, false, 'File missing');
+      return false;
+    }
 
-      await new Promise<void>((resolve) => {
-        const proc = this.registry.track(
-          spawn('powershell.exe', ['-NoProfile', '-Command', psCmd], { windowsHide: true })
+    const ac = new AbortController();
+    this.activeAbortControllers.add(ac);
+    this.callbacks.onJobUpdate({ jobId: item.jobId, status: 'running', progress: 0 });
+    this.callbacks.onLog(`Processing "${item.name}" -> [${path.basename(targetDir)}]...`);
+
+    try {
+      if (shouldExtractZip(item.path, settings.skipZipExtraction, item.isZip)) {
+        const result = await extractZipStreaming(item.path, targetDir, {
+          signal: ac.signal,
+          onProgress: (pct) => this.emitJobProgress(item.jobId, pct),
+        });
+        this.callbacks.onLog(
+          `Extracted "${item.name}" (${result.entriesExtracted} ${
+            result.entriesExtracted === 1 ? 'file' : 'files'
+          }).`,
+          'success'
         );
-        proc.stdout?.on('data', (d: Buffer) => {
-          const t = d.toString().trim();
-          if (t) this.callbacks.onLog(t);
-        });
-        proc.stderr?.on('data', (d: Buffer) => {
-          const errText = d.toString().trim();
-          if (errText) this.callbacks.onLog(`ZIP Warn: ${errText}`, 'warn');
-        });
-        proc.on('close', async (code) => {
-          if (code === 0) {
-            this.callbacks.onLog('ZIP Extracted Successfully.', 'success');
-            if (settings.autoDelZip) {
-              try {
-                await fsp.unlink(stagedFile);
-                this.callbacks.onLog('Cleaned up original ZIP file.', 'warn');
-              } catch (err) {
-                this.callbacks.onLog(
-                  `Could not delete original ZIP: ${(err as Error).message}`,
-                  'warn'
-                );
-              }
-            }
-          } else {
+
+        // Only delete source ZIP after zero-error extraction completion
+        if (settings.autoDelZip) {
+          try {
+            await fsp.unlink(item.path);
+            this.callbacks.onLog(`Removed extracted archive "${item.name}".`, 'warn');
+          } catch (err) {
             this.callbacks.onLog(
-              `ZIP extraction failed (exit code ${code}). Original ZIP was kept.`,
-              'error'
+              `Could not remove source ZIP "${item.name}": ${(err as Error).message}`,
+              'warn'
             );
           }
-          this.callbacks.onProgress(100);
-          this.callbacks.onTargetUpdated(targetDir, isAbsolute);
-          resolve();
-        });
-      });
-      return;
-    }
-
-    const sourceDir = path.dirname(stagedFile);
-    if (!settings.copyFiles && isSamePath(sourceDir, targetDir)) {
-      this.callbacks.onLog('File is already in that destination folder.', 'warn');
-      this.callbacks.onProgress(100);
-      return;
-    }
-
-    const dest = await getUniqueFilePath(targetDir, path.basename(stagedFile));
-    try {
-      if (settings.copyFiles) {
-        await fsp.copyFile(stagedFile, dest);
-        this.callbacks.onLog(`File copied successfully (${path.basename(dest)}).`, 'success');
-      } else {
-        try {
-          await fsp.rename(stagedFile, dest);
-        } catch (err) {
-          const code = (err as NodeJS.ErrnoException).code;
-          if (code === 'EXDEV') {
-            await fsp.copyFile(stagedFile, dest);
-            await fsp.unlink(stagedFile);
-          } else {
-            throw err;
-          }
         }
-        this.callbacks.onLog(`File moved successfully (${path.basename(dest)}).`, 'success');
+        this.emitJobDone(item.jobId, true);
+        return true;
       }
-      this.callbacks.onProgress(100);
-      this.callbacks.onTargetUpdated(targetDir, isAbsolute);
+
+      const result = await transferFileStreaming(item.path, targetDir, {
+        copy: settings.copyFiles,
+        signal: ac.signal,
+        onProgress: (pct) => this.emitJobProgress(item.jobId, pct),
+      });
+
+      if (result.skipped) {
+        this.callbacks.onLog(`"${item.name}" is already in that destination folder.`, 'warn');
+      } else if (result.moved) {
+        this.callbacks.onLog(`Moved "${path.basename(result.destPath)}".`, 'success');
+      } else {
+        this.callbacks.onLog(`Copied "${path.basename(result.destPath)}".`, 'success');
+      }
+      this.emitJobDone(item.jobId, true);
+      return !result.skipped;
     } catch (err) {
-      this.callbacks.onLog(`File transfer failed: ${(err as Error).message}`, 'error');
-      this.callbacks.onProgress(100);
+      const msg = (err as Error).message;
+      this.callbacks.onLog(`Transfer failed for "${item.name}": ${msg}`, 'error');
+      this.emitJobDone(item.jobId, false, msg);
+      return false;
+    } finally {
+      this.activeAbortControllers.delete(ac);
     }
   }
 }

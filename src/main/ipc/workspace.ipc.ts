@@ -9,6 +9,7 @@ import type {
   FolderStats,
   ProjectEntry,
   ProjectListResponse,
+  StagedFileItem,
   SubfolderEntry,
   SubfolderListResponse,
 } from '../../shared/types';
@@ -19,6 +20,27 @@ import {
   scanFolderStats,
 } from '../services/scanner';
 import type { MainContext } from './context';
+
+async function inspectFilePaths(filePaths: string[]): Promise<StagedFileItem[]> {
+  const results: StagedFileItem[] = [];
+  for (const fp of filePaths) {
+    if (!fp) continue;
+    try {
+      const st = await fsp.stat(fp);
+      if (!st.isFile()) continue;
+      const name = path.basename(fp);
+      results.push({
+        path: fp,
+        name,
+        size: st.size,
+        isZip: name.toLowerCase().endsWith('.zip'),
+      });
+    } catch {
+      // skip inaccessible paths
+    }
+  }
+  return results;
+}
 
 export function registerWorkspaceIpc(ctx: MainContext): void {
   const getStatsCached = async (
@@ -98,21 +120,22 @@ export function registerWorkspaceIpc(ctx: MainContext): void {
     return result.filePaths[0];
   });
 
+  ipcMain.handle(IPC.WORKSPACE_SELECT_LOCAL_FILES, async (): Promise<StagedFileItem[]> => {
+    const win = ctx.getMainWindow();
+    const options: Electron.OpenDialogOptions = {
+      properties: ['openFile', 'multiSelections'],
+      title: 'Select Local Files or ZIP Archives',
+    };
+    const result = win
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return [];
+    return inspectFilePaths(result.filePaths);
+  });
+
   ipcMain.handle(
-    IPC.WORKSPACE_SELECT_LOCAL_FILE,
-    async (): Promise<{ path: string; name: string } | null> => {
-      const win = ctx.getMainWindow();
-      const options: Electron.OpenDialogOptions = {
-        properties: ['openFile'],
-        title: 'Select Local File or ZIP',
-      };
-      const result = win
-        ? await dialog.showOpenDialog(win, options)
-        : await dialog.showOpenDialog(options);
-      if (result.canceled || result.filePaths.length === 0) return null;
-      const chosen = result.filePaths[0];
-      return { path: chosen, name: path.basename(chosen) };
-    }
+    IPC.WORKSPACE_INSPECT_FILES,
+    async (_event, filePaths: string[]): Promise<StagedFileItem[]> => inspectFilePaths(filePaths)
   );
 
   ipcMain.handle(
@@ -152,7 +175,8 @@ export function registerWorkspaceIpc(ctx: MainContext): void {
     async (
       _event,
       workspacePath: string,
-      projectName: string
+      projectName: string,
+      templateId?: string
     ): Promise<ActionResult<{ name: string; path: string }>> => {
       const check = validateWindowsSegment(projectName);
       if (!check.ok) return check;
@@ -164,6 +188,34 @@ export function registerWorkspaceIpc(ctx: MainContext): void {
       const targetPath = path.join(workspacePath, trimmed);
       try {
         await fsp.mkdir(targetPath, { recursive: true });
+
+        // Scaffold selected (or default) project folder template
+        const chosenId = templateId ?? ctx.store.getDefaultTemplateId();
+        const template = ctx.store.getTemplates().find((t) => t.id === chosenId);
+        if (template && template.folders.length > 0) {
+          const createdOrder: string[] = [];
+          const openRoots = new Set<string>();
+          for (const rawFolder of template.folders) {
+            const safe = resolveSafeChildPath(targetPath, rawFolder);
+            if (!safe.ok) continue;
+            await fsp.mkdir(safe.fullPath, { recursive: true });
+            const parts = safe.normalizedRelative.split('/');
+            let acc = '';
+            for (let i = 0; i < parts.length; i++) {
+              acc = i === 0 ? parts[i] : `${acc}/${parts[i]}`;
+              if (!createdOrder.includes(acc)) createdOrder.push(acc);
+              if (i < parts.length - 1) openRoots.add(acc);
+            }
+          }
+          if (createdOrder.length > 0) {
+            await ctx.store.saveFolderOrder(targetPath, createdOrder);
+          }
+          if (openRoots.size > 0) {
+            await ctx.store.saveOpenFolders(targetPath, Array.from(openRoots));
+          }
+        }
+
+        ctx.store.invalidateStatsUnder(workspacePath);
         return { ok: true, data: { name: trimmed, path: targetPath } };
       } catch (err) {
         return { ok: false, error: (err as Error).message };
@@ -234,7 +286,6 @@ export function registerWorkspaceIpc(ctx: MainContext): void {
           return { ok: false, error: 'Target folder does not exist.' };
         }
         const resolved = path.resolve(targetPath);
-        // Move to Windows Recycle Bin safely instead of permanent rmSync
         await shell.trashItem(resolved);
         ctx.store.invalidateStatsUnder(resolved);
         return { ok: true };

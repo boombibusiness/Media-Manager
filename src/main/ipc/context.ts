@@ -1,20 +1,30 @@
 import type { BrowserWindow } from 'electron';
-import type { GlobalBin, LogMessageEvent } from '../../shared/types';
+import type {
+  GlobalBin,
+  JobUpdateEvent,
+  LogMessageEvent,
+  UpdateInfo,
+} from '../../shared/types';
 import type { AppStore } from '../services/store';
 import type { FileWatcherManager, SyncLimits } from '../services/watcher';
 import type { DownloaderService } from '../services/downloader';
 import type { ProcessRegistry } from '../services/process-registry';
+import type { ClipboardWatcher } from '../services/clipboard';
 
 export interface MainContext {
+  appVersion: string;
   getMainWindow: () => BrowserWindow | null;
   store: AppStore;
   watchers: FileWatcherManager;
   downloader: DownloaderService;
   registry: ProcessRegistry;
+  clipboardWatcher: ClipboardWatcher;
   logsImagesDir: string;
   emitLog: (message: string, type?: LogMessageEvent['type']) => void;
-  emitProgress: (percent: number) => void;
+  emitProgress: (percent: number, jobId?: string) => void;
+  emitJobUpdate: (event: JobUpdateEvent) => void;
   getBinSyncLimits: () => SyncLimits;
   getBinsWithStats: (forceRefresh?: boolean | string) => Promise<GlobalBin[]>;
   syncWatchersForBins: () => Promise<void>;
+  checkForUpdates: (force?: boolean) => Promise<UpdateInfo>;
 }

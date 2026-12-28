@@ -1,13 +1,18 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowUpCircle,
+  Check,
+  ChevronsUpDown,
   FolderKanban,
   FolderOpen,
-  FolderSync,
   GripVertical,
   HelpCircle,
   LayoutGrid,
   Layers,
   Link2,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   Settings,
@@ -24,14 +29,19 @@ import {
 } from '../../utils/drag';
 
 export const Sidebar: React.FC = () => {
+  const appVersion = useAppStore((s) => s.appVersion);
   const activeTab = useAppStore((s) => s.activeTab);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const workspacePath = useAppStore((s) => s.workspacePath);
   const workspaceReady = useAppStore((s) => s.workspaceReady);
+  const workspaces = useAppStore((s) => s.workspaces);
   const projectsCount = useAppStore((s) => s.projects.length);
   const slotsCount = useAppStore((s) => s.logs.slots.length);
   const hotlinksCount = useAppStore((s) => s.hotlinks.length);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
+  const switchWorkspace = useAppStore((s) => s.switchWorkspace);
+  const pinWorkspace = useAppStore((s) => s.pinWorkspace);
+  const removeWorkspace = useAppStore((s) => s.removeWorkspace);
 
   const bins = useAppStore((s) => s.bins);
   const favSort = useAppStore((s) => s.filters.fav);
@@ -44,11 +54,35 @@ export const Sidebar: React.FC = () => {
   const openConfirm = useAppStore((s) => s.openConfirm);
   const setHelpModal = useAppStore((s) => s.setHelpModal);
   const setShowSettings = useAppStore((s) => s.setShowSettings);
+  const updateInfo = useAppStore((s) => s.updateInfo);
+  const setShowUpdateModal = useAppStore((s) => s.setShowUpdateModal);
   const pushLog = useAppStore((s) => s.pushLog);
-  const hasStagedInput = useAppStore((s) => Boolean(s.linksInput.trim() || s.stagedFile));
+  const hasStagedInput = useAppStore(
+    (s) => Boolean(s.linksInput.trim() || s.stagedFiles.length > 0)
+  );
 
+  const [wsMenuOpen, setWsMenuOpen] = useState(false);
+  const wsMenuRef = useRef<HTMLDivElement | null>(null);
   const [draggedPath, setDraggedPath] = useState<string | null>(null);
   const [hoverTarget, setHoverTarget] = useState<{ path: string; pos: DropPosition } | null>(null);
+
+  useEffect(() => {
+    if (!wsMenuOpen) return;
+    const onClickOutside = (e: MouseEvent) => {
+      if (wsMenuRef.current && !wsMenuRef.current.contains(e.target as Node)) {
+        setWsMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setWsMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onClickOutside);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onClickOutside);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [wsMenuOpen]);
 
   const sortedBins = useMemo(() => {
     const list = [...bins];
@@ -61,6 +95,9 @@ export const Sidebar: React.FC = () => {
     return list;
   }, [bins, favSort]);
 
+  const pinnedWorkspaces = useMemo(() => workspaces.filter((w) => w.pinned), [workspaces]);
+  const recentWorkspaces = useMemo(() => workspaces.filter((w) => !w.pinned), [workspaces]);
+
   const workspaceLabel = workspacePath
     ? workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath
     : 'No workspace';
@@ -68,6 +105,75 @@ export const Sidebar: React.FC = () => {
   const handleOpenExplorer = async (targetPath: string) => {
     const res = await window.api.openExplorer(targetPath);
     if (!res.ok && res.error) pushLog(res.error, 'error');
+  };
+
+  const renderWorkspaceRow = (ws: (typeof workspaces)[number]) => {
+    const isActive =
+      workspacePath && ws.path.toLowerCase() === workspacePath.toLowerCase();
+    const isMissing = ws.exists === false;
+
+    return (
+      <div
+        key={ws.path}
+        className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-md transition-colors ${
+          isActive
+            ? 'bg-[#aec6cf]/12 text-[#eceef2]'
+            : 'hover:bg-[#22262c] text-[#d4d8e0]'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setWsMenuOpen(false);
+            if (!isActive) switchWorkspace(ws.path);
+          }}
+          title={isMissing ? `Folder missing: ${ws.path}` : ws.path}
+          className="flex-1 min-w-0 text-left bg-transparent border-none p-0 cursor-pointer flex items-center gap-2"
+        >
+          {isMissing ? (
+            <AlertTriangle size={13} className="text-[#e5c07b] shrink-0" />
+          ) : isActive ? (
+            <Check size={13} className="text-[#aec6cf] shrink-0" />
+          ) : (
+            <span className="w-[13px] shrink-0" />
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="text-[12px] font-medium truncate flex items-center gap-1.5">
+              <span className="truncate">{ws.name}</span>
+              {isMissing && (
+                <span className="text-[10px] text-[#e5c07b] shrink-0">Missing</span>
+              )}
+            </div>
+            <div className="text-[10.5px] text-[#656e7c] truncate">{ws.path}</div>
+          </div>
+        </button>
+
+        <div className="flex items-center gap-0.5 shrink-0 opacity-75 group-hover:opacity-100">
+          <button
+            type="button"
+            className={`mm-icon-btn w-6 h-6 ${ws.pinned ? 'text-[#aec6cf]' : ''}`}
+            title={ws.pinned ? 'Unpin workspace' : 'Pin workspace'}
+            onClick={(e) => {
+              e.stopPropagation();
+              pinWorkspace(ws.path, !ws.pinned);
+            }}
+          >
+            {ws.pinned ? <PinOff size={12} /> : <Pin size={12} />}
+          </button>
+          <button
+            type="button"
+            className="mm-icon-btn danger w-6 h-6"
+            title="Remove from list"
+            onClick={(e) => {
+              e.stopPropagation();
+              removeWorkspace(ws.path);
+            }}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -85,13 +191,15 @@ export const Sidebar: React.FC = () => {
         </div>
       </div>
 
-      {/* Active Workspace Pill */}
-      <div className="px-3 pb-3">
+      {/* Recent & Favorited Workspace Switcher */}
+      <div className="px-3 pb-3 relative" ref={wsMenuRef}>
         <button
           type="button"
-          onClick={() => selectWorkspace()}
-          title={workspacePath || 'Select workspace folder'}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#1a1d21] hover:bg-[#22262c] border border-[#242830] hover:border-[#343a46] transition-colors cursor-pointer text-left"
+          onClick={() => setWsMenuOpen((o) => !o)}
+          title={workspacePath || 'Switch or browse workspace'}
+          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#1a1d21] hover:bg-[#22262c] border transition-colors cursor-pointer text-left ${
+            wsMenuOpen ? 'border-[#aec6cf]/45' : 'border-[#242830] hover:border-[#343a46]'
+          }`}
         >
           <div className="min-w-0 flex-1">
             <div className="text-[10.5px] text-[#656e7c] leading-none mb-1">Workspace</div>
@@ -99,8 +207,56 @@ export const Sidebar: React.FC = () => {
               {workspaceReady ? workspaceLabel : 'Select folder...'}
             </div>
           </div>
-          <FolderSync size={14} className="text-[#9aa3af] shrink-0" />
+          <ChevronsUpDown size={14} className="text-[#9aa3af] shrink-0" />
         </button>
+
+        {wsMenuOpen && (
+          <div className="absolute left-3 right-3 top-[calc(100%-6px)] z-40 rounded-xl bg-[#181b20] border border-[#343a46] shadow-2xl overflow-hidden flex flex-col">
+            <div className="max-h-[290px] overflow-y-auto p-1.5 flex flex-col gap-1">
+              {pinnedWorkspaces.length > 0 && (
+                <div>
+                  <div className="px-2 py-1 text-[10.5px] font-semibold text-[#656e7c]">
+                    Pinned
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    {pinnedWorkspaces.map(renderWorkspaceRow)}
+                  </div>
+                </div>
+              )}
+
+              {recentWorkspaces.length > 0 && (
+                <div className={pinnedWorkspaces.length > 0 ? 'pt-1 border-t border-[#242830]' : ''}>
+                  <div className="px-2 py-1 text-[10.5px] font-semibold text-[#656e7c]">
+                    Recent
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    {recentWorkspaces.map(renderWorkspaceRow)}
+                  </div>
+                </div>
+              )}
+
+              {workspaces.length === 0 && (
+                <div className="px-3 py-4 text-center text-[11.5px] text-[#656e7c]">
+                  No recent workspaces yet
+                </div>
+              )}
+            </div>
+
+            <div className="p-1.5 border-t border-[#242830] bg-[#131518]">
+              <button
+                type="button"
+                onClick={() => {
+                  setWsMenuOpen(false);
+                  selectWorkspace();
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12px] font-medium text-[#aec6cf] hover:bg-[#1a1d21] bg-transparent border-none cursor-pointer"
+              >
+                <FolderOpen size={13} />
+                Browse folder...
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Primary Navigation */}
@@ -278,9 +434,7 @@ export const Sidebar: React.FC = () => {
                       : 'bg-[#1a1d21]/60 border-transparent hover:bg-[#1a1d21] hover:border-[#242830]'
                   } ${isCustom ? 'cursor-grab active:cursor-grabbing' : ''} ${dragClass}`}
                 >
-                  {isCustom && (
-                    <GripVertical size={12} className="text-[#4a515d] shrink-0" />
-                  )}
+                  {isCustom && <GripVertical size={12} className="text-[#4a515d] shrink-0" />}
 
                   <button
                     type="button"
@@ -331,16 +485,32 @@ export const Sidebar: React.FC = () => {
       </div>
 
       {/* Sidebar Footer */}
-      <div className="p-3 border-t border-[#242830] flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => setShowSettings(true)}
-          className="flex-1 flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12.5px] font-medium text-[#9aa3af] hover:text-[#eceef2] hover:bg-[#1a1d21] transition-colors cursor-pointer bg-transparent border-none"
-        >
-          <Settings size={15} />
-          Settings
-        </button>
-        <span className="text-[11px] tabular-nums text-[#4f5663] px-1.5">v2.0</span>
+      <div className="p-3 border-t border-[#242830] flex flex-col gap-2">
+        {updateInfo?.hasUpdate && (
+          <button
+            type="button"
+            onClick={() => setShowUpdateModal(true)}
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#aec6cf]/14 hover:bg-[#aec6cf]/22 border border-[#aec6cf]/35 text-[12px] font-medium text-[#aec6cf] transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              <ArrowUpCircle size={14} className="shrink-0" />
+              Update v{updateInfo.latestVersion}
+            </span>
+            <span className="text-[10.5px] opacity-80">View</span>
+          </button>
+        )}
+
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setShowSettings(true, 'general')}
+            className="flex-1 flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12.5px] font-medium text-[#9aa3af] hover:text-[#eceef2] hover:bg-[#1a1d21] transition-colors cursor-pointer bg-transparent border-none"
+          >
+            <Settings size={15} />
+            Settings
+          </button>
+          <span className="text-[11px] tabular-nums text-[#4f5663] px-1.5">v{appVersion}</span>
+        </div>
       </div>
     </aside>
   );

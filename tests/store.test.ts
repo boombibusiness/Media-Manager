@@ -101,4 +101,77 @@ describe('AppStore persistence & v1 migration', () => {
 
     await store.flushStatsCache();
   });
+
+  it('tracks pinned and up to 10 recent workspaces and persists project templates', async () => {
+    const dir = await makeTempDir();
+    const store = new AppStore(dir);
+    await store.init();
+
+    // Seed 12 unpinned workspaces; only 10 most recent should remain
+    for (let i = 1; i <= 12; i++) {
+      await store.setWorkspacePath(path.join(dir, `ws_${i}`));
+    }
+    expect(store.getWorkspaces().filter((w) => !w.pinned)).toHaveLength(10);
+
+    // Pin one workspace and verify it stays pinned across reload
+    const pinnedPath = path.join(dir, 'ws_12');
+    await store.setWorkspacePinned(pinnedPath, true);
+    expect(store.getWorkspaces().find((w) => w.path === pinnedPath)?.pinned).toBe(true);
+
+    // Default seeded templates: Empty (locked) + Standard Edit (deletable), no K-Pop edit
+    const seeded = store.getTemplates();
+    expect(seeded.map((t) => t.name)).toEqual(['Empty', 'Standard Edit']);
+    expect(seeded.find((t) => t.id === 'empty')?.builtIn).toBe(true);
+    expect(seeded.find((t) => t.id === 'standard-edit')?.builtIn).toBe(false);
+
+    const customTemplates = [
+      ...seeded,
+      { id: 'custom-1', name: 'Reel Edit', folders: ['Raw/Clips', 'Audio', 'Exports'] },
+    ];
+    await store.saveTemplates(customTemplates, 'custom-1');
+
+    const reloaded = new AppStore(dir);
+    await reloaded.init();
+    expect(reloaded.getWorkspaces().find((w) => w.path === pinnedPath)?.pinned).toBe(true);
+    expect(reloaded.getDefaultTemplateId()).toBe('custom-1');
+    expect(reloaded.getTemplates().find((t) => t.id === 'custom-1')?.folders).toEqual([
+      'Raw/Clips',
+      'Audio',
+      'Exports',
+    ]);
+
+    // Verify skipZipExtraction defaults to false and persists cleanly
+    expect(reloaded.getSettings().skipZipExtraction).toBe(false);
+    await reloaded.saveSettings({ ...reloaded.getSettings(), skipZipExtraction: true });
+    const reloaded2 = new AppStore(dir);
+    await reloaded2.init();
+    expect(reloaded2.getSettings().skipZipExtraction).toBe(true);
+  });
+
+  it('migrates legacy saved templates by removing K-Pop edit and unlocking Standard Edit', async () => {
+    const dir = await makeTempDir();
+    await fsp.writeFile(
+      path.join(dir, 'workspaces.json'),
+      JSON.stringify({
+        workspacePath: '',
+        workspaces: [],
+        bins: [],
+        templates: [
+          { id: 'empty', name: 'Empty', folders: [], builtIn: true },
+          { id: 'standard-edit', name: 'Standard edit', folders: ['Footage'], builtIn: true },
+          { id: 'kpop-edit', name: 'K-Pop edit', folders: ['Raw/MV'], builtIn: true },
+        ],
+        defaultTemplateId: 'kpop-edit',
+      }),
+      'utf8'
+    );
+
+    const store = new AppStore(dir);
+    await store.init();
+    const templates = store.getTemplates();
+    expect(templates.map((t) => t.id)).toEqual(['empty', 'standard-edit']);
+    expect(templates[1].name).toBe('Standard Edit');
+    expect(templates[1].builtIn).toBe(false);
+    expect(store.getDefaultTemplateId()).toBe('empty');
+  });
 });

@@ -40,7 +40,9 @@ export const FolderTree: React.FC = () => {
   const runDownload = useAppStore((s) => s.runDownload);
   const setShowNotesModal = useAppStore((s) => s.setShowNotesModal);
   const pushLog = useAppStore((s) => s.pushLog);
-  const hasStagedInput = useAppStore((s) => Boolean(s.linksInput.trim() || s.stagedFile));
+  const hasStagedInput = useAppStore(
+    (s) => Boolean(s.linksInput.trim() || s.stagedFiles.length > 0)
+  );
 
   const [showAddRow, setShowAddRow] = useState(false);
   const [newFolderValue, setNewFolderValue] = useState('');

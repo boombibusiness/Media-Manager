@@ -4,6 +4,8 @@ import { LoadingOverlay } from './components/common/LoadingOverlay';
 import { ConfirmModal } from './components/common/ConfirmModal';
 import { ImageLightbox } from './components/common/ImageLightbox';
 import { ToastHost } from './components/common/ToastHost';
+import { ClipboardBanner } from './components/common/ClipboardBanner';
+import { UpdateModal } from './components/common/UpdateModal';
 import { Sidebar } from './components/layout/Sidebar';
 import { BottomDock } from './components/layout/BottomDock';
 import { WorkspaceSetup } from './components/projects/WorkspaceSetup';
@@ -18,9 +20,12 @@ export const App: React.FC = () => {
   const initialize = useAppStore((s) => s.initialize);
   const appendLogEvent = useAppStore((s) => s.appendLogEvent);
   const setProgress = useAppStore((s) => s.setProgress);
+  const applyJobUpdate = useAppStore((s) => s.applyJobUpdate);
   const loadProjects = useAppStore((s) => s.loadProjects);
   const refreshSubfolders = useAppStore((s) => s.refreshSubfolders);
   const setBinsDirect = useAppStore((s) => s.setBinsDirect);
+  const handleClipboardUrl = useAppStore((s) => s.handleClipboardUrl);
+  const setUpdateInfo = useAppStore((s) => s.setUpdateInfo);
 
   const activeTab = useAppStore((s) => s.activeTab);
   const workspaceReady = useAppStore((s) => s.workspaceReady);
@@ -30,7 +35,8 @@ export const App: React.FC = () => {
     initialize();
 
     const unsubLog = window.api.onLog((ev) => appendLogEvent(ev));
-    const unsubProgress = window.api.onProgress((ev) => setProgress(ev.percent));
+    const unsubProgress = window.api.onProgress((ev) => setProgress(ev.percent, ev.jobId));
+    const unsubJob = window.api.onJobUpdate((ev) => applyJobUpdate(ev));
     const unsubWorkspace = window.api.onWorkspaceChanged(() => {
       if (!useAppStore.getState().activeProject) {
         loadProjects(true, false);
@@ -42,6 +48,8 @@ export const App: React.FC = () => {
       }
     });
     const unsubBins = window.api.onBinsChanged((bins) => setBinsDirect(bins));
+    const unsubClip = window.api.onClipboardUrl((ev) => handleClipboardUrl(ev));
+    const unsubUpdate = window.api.onUpdateAvailable((info) => setUpdateInfo(info));
 
     // Prevent Electron from navigating when files/links are dropped outside target zones
     const onDocDragOver = (e: DragEvent) => {
@@ -61,7 +69,8 @@ export const App: React.FC = () => {
         types.includes('text/uri-list') ||
         types.includes('text/html');
       const target = e.target as HTMLElement | null;
-      if (isFileOrLink && target?.id !== 'dropZone' && target?.id !== 'links') {
+      const insideDropZone = Boolean(target?.closest('#dropZone'));
+      if (isFileOrLink && !insideDropZone && target?.id !== 'links') {
         e.preventDefault();
       }
     };
@@ -72,17 +81,30 @@ export const App: React.FC = () => {
     return () => {
       unsubLog();
       unsubProgress();
+      unsubJob();
       unsubWorkspace();
       unsubProject();
       unsubBins();
+      unsubClip();
+      unsubUpdate();
       document.removeEventListener('dragover', onDocDragOver);
       document.removeEventListener('drop', onDocDrop);
     };
-  }, [initialize, appendLogEvent, setProgress, loadProjects, refreshSubfolders, setBinsDirect]);
+  }, [
+    initialize,
+    appendLogEvent,
+    setProgress,
+    applyJobUpdate,
+    loadProjects,
+    refreshSubfolders,
+    setBinsDirect,
+    handleClipboardUrl,
+    setUpdateInfo,
+  ]);
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-[#0d0e10] text-[#eceef2]">
-      {/* Fixed Left Sidebar (Nav + Integrated Global Bins + Settings) */}
+      {/* Fixed Left Sidebar */}
       <Sidebar />
 
       {/* Right Column: Main Workspace + Collapsible Bottom Dock */}
@@ -105,12 +127,14 @@ export const App: React.FC = () => {
       </div>
 
       {/* Overlays & Modals */}
+      <ClipboardBanner />
       <ToastHost />
       <LoadingOverlay />
       <ImageLightbox />
       <ConfirmModal />
       <SettingsModal />
       <ProjectNotesModal />
+      <UpdateModal />
     </div>
   );
 };

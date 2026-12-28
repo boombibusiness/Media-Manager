@@ -1,10 +1,11 @@
-import type { AppSettings, FilterSettings } from './types';
+import type { AppSettings, FilterSettings, ProjectTemplate } from './types';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: false,
   isolate: false,
   autoOutput: true,
   copyFiles: false,
+  skipZipExtraction: false,
   autoDelZip: true,
   focusExp: true,
   syncLimitFiles: 2000,
@@ -15,6 +16,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   audioOnly: false,
   videoOnly: false,
   logCardSize: 220,
+  clipboardListener: false,
+  clipboardMode: 'notify',
 };
 
 export const DEFAULT_FILTERS: FilterSettings = {
@@ -22,6 +25,7 @@ export const DEFAULT_FILTERS: FilterSettings = {
   folder: 'newest',
   fav: 'newest',
   log: 'custom',
+  hotlink: 'custom',
 };
 
 export const DEFAULT_LOG_SLOTS: string[] = [
@@ -32,5 +36,24 @@ export const DEFAULT_LOG_SLOTS: string[] = [
   'Pinterest',
   'TikTok',
 ];
+
+export const BUILTIN_PROJECT_TEMPLATES: ProjectTemplate[] = [
+  {
+    id: 'empty',
+    name: 'Empty',
+    folders: [],
+    builtIn: true,
+  },
+  {
+    id: 'standard-edit',
+    name: 'Standard Edit',
+    folders: ['Footage', 'Audio', 'SFX', 'Graphics', 'Exports'],
+    builtIn: false,
+  },
+];
+
+export const GITHUB_RELEASE_REPO = 'boombibusiness/Media-Manager';
+export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export const MAX_RECENT_WORKSPACES = 10;
 
 export const MEDIA_PROTOCOL = 'mm-file';

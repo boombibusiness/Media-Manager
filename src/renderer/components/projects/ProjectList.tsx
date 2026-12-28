@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronRight,
   Folder,
@@ -25,6 +25,8 @@ export const ProjectList: React.FC = () => {
   const projects = useAppStore((s) => s.projects);
   const projectOrder = useAppStore((s) => s.projectOrder);
   const projectSort = useAppStore((s) => s.filters.project);
+  const templates = useAppStore((s) => s.templates);
+  const defaultTemplateId = useAppStore((s) => s.defaultTemplateId);
   const updateFilters = useAppStore((s) => s.updateFilters);
   const resetToSetup = useAppStore((s) => s.resetToSetup);
   const createAndOpenProject = useAppStore((s) => s.createAndOpenProject);
@@ -32,12 +34,18 @@ export const ProjectList: React.FC = () => {
   const saveProjectOrder = useAppStore((s) => s.saveProjectOrder);
   const deletePath = useAppStore((s) => s.deletePath);
   const openConfirm = useAppStore((s) => s.openConfirm);
+  const setShowSettings = useAppStore((s) => s.setShowSettings);
   const pushLog = useAppStore((s) => s.pushLog);
 
   const [newProjectName, setNewProjectName] = useState('');
+  const [selectedTemplateId, setSelectedTemplateId] = useState(defaultTemplateId);
   const [searchTerm, setSearchTerm] = useState('');
   const [draggedName, setDraggedName] = useState<string | null>(null);
   const [hoverTarget, setHoverTarget] = useState<{ name: string; pos: DropPosition } | null>(null);
+
+  useEffect(() => {
+    setSelectedTemplateId(defaultTemplateId);
+  }, [defaultTemplateId]);
 
   const workspaceLabel = workspacePath
     ? workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath
@@ -67,7 +75,7 @@ export const ProjectList: React.FC = () => {
     const trimmed = newProjectName.trim();
     if (!trimmed) return;
     setNewProjectName('');
-    await createAndOpenProject(trimmed);
+    await createAndOpenProject(trimmed, selectedTemplateId);
   };
 
   const handleOpenExplorer = async (targetPath: string) => {
@@ -99,8 +107,8 @@ export const ProjectList: React.FC = () => {
       {/* Main Content */}
       <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
         <div className="max-w-[920px] mx-auto flex flex-col gap-4">
-          {/* Create Project Row */}
-          <div className="flex items-center gap-2.5 p-3 rounded-xl bg-[#131518] border border-[#242830]">
+          {/* Create Project Row with Inline Template Selector */}
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 p-3 rounded-xl bg-[#131518] border border-[#242830]">
             <input
               type="text"
               id="projectNameInput"
@@ -110,11 +118,31 @@ export const ProjectList: React.FC = () => {
               onKeyDown={(e) => {
                 if (e.key === 'Enter') handleCreate();
               }}
-              className="mm-input flex-1"
+              className="mm-input flex-1 min-w-0"
             />
+            <select
+              aria-label="Project folder template"
+              title="Folder template for new project"
+              value={selectedTemplateId}
+              onChange={(e) => {
+                if (e.target.value === '__manage__') {
+                  setShowSettings(true, 'templates');
+                  return;
+                }
+                setSelectedTemplateId(e.target.value);
+              }}
+              className="mm-select py-2 max-w-[225px] shrink-0"
+            >
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+              <option value="__manage__">+ Add / Manage Templates</option>
+            </select>
             <button
               type="button"
-              className="mm-btn mm-btn-accent px-4"
+              className="mm-btn mm-btn-accent px-4 shrink-0"
               onClick={handleCreate}
             >
               <FolderPlus size={14} />
@@ -150,7 +178,7 @@ export const ProjectList: React.FC = () => {
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <span className="text-[12px] text-[#656e7c] tabular-nums">
                 {filteredAndSorted.length}{' '}
                 {filteredAndSorted.length === 1 ? 'project' : 'projects'}

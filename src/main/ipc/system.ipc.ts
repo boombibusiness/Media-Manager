@@ -1,6 +1,6 @@
 import { clipboard, ipcMain, shell } from 'electron';
 import { IPC } from '../../shared/channels';
-import type { ActionResult } from '../../shared/types';
+import type { ActionResult, UpdateInfo } from '../../shared/types';
 import { validateExternalUrl } from '../services/paths';
 import type { MainContext } from './context';
 
@@ -32,4 +32,11 @@ export function registerSystemIpc(ctx: MainContext): void {
       return '';
     }
   });
+
+  ipcMain.handle(
+    IPC.SYSTEM_CHECK_UPDATES,
+    async (_event, force = false): Promise<UpdateInfo> => ctx.checkForUpdates(force)
+  );
+
+  ipcMain.handle(IPC.SYSTEM_GET_APP_VERSION, async (): Promise<string> => ctx.appVersion);
 }

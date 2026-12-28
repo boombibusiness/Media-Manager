@@ -8,6 +8,7 @@ export type SortMode =
   | 'custom';
 
 export type LogSortMode = 'custom' | 'newest' | 'az' | 'za';
+export type HotlinkSortMode = 'custom' | 'newest' | 'az' | 'za';
 
 export type BrowserOption =
   | 'chrome'
@@ -31,11 +32,14 @@ export type VideoQualityOption =
   | '144p'
   | 'worst';
 
+export type ClipboardListenerMode = 'notify' | 'autofill';
+
 export interface AppSettings {
   alwaysOnTop: boolean;
   isolate: boolean;
   autoOutput: boolean;
   copyFiles: boolean;
+  skipZipExtraction: boolean;
   autoDelZip: boolean;
   focusExp: boolean;
   syncLimitFiles: number;
@@ -46,6 +50,8 @@ export interface AppSettings {
   audioOnly: boolean;
   videoOnly: boolean;
   logCardSize: number;
+  clipboardListener: boolean;
+  clipboardMode: ClipboardListenerMode;
 }
 
 export interface FilterSettings {
@@ -53,6 +59,29 @@ export interface FilterSettings {
   folder: SortMode;
   fav: SortMode;
   log: LogSortMode;
+  hotlink: HotlinkSortMode;
+}
+
+export interface WorkspaceRecord {
+  path: string;
+  name: string;
+  pinned: boolean;
+  lastOpenedAt: number;
+  exists?: boolean;
+}
+
+export interface ProjectTemplate {
+  id: string;
+  name: string;
+  folders: string[];
+  builtIn?: boolean;
+}
+
+export interface StagedFileItem {
+  path: string;
+  name: string;
+  size: number;
+  isZip: boolean;
 }
 
 export interface FolderStats {
@@ -117,6 +146,7 @@ export interface HotlinkItem {
   id: string;
   label: string;
   url: string;
+  createdAt?: number;
 }
 
 export interface LogMessageEvent {
@@ -128,15 +158,43 @@ export interface LogMessageEvent {
 
 export interface ProgressEvent {
   percent: number;
+  jobId?: string;
+}
+
+export interface JobUpdateEvent {
+  jobId: string;
+  status: 'queued' | 'running' | 'done' | 'error';
+  progress: number;
+  detail?: string;
+}
+
+export interface ClipboardUrlEvent {
+  url: string;
+  platform: string;
+  platformLabel: string;
+}
+
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  htmlUrl: string;
+  publishedAt: string;
+  checkedAt: number;
+  error?: string;
 }
 
 export interface DownloadRequest {
+  jobId?: string;
   targetSubfolder: string;
   isAbsolute: boolean;
   activeProjectFolder: string;
   url: string;
   customName: string;
-  stagedFile: string;
+  stagedFile?: string;
+  stagedFiles?: Array<{ jobId: string; path: string; name: string; isZip: boolean }>;
 }
 
 export interface ActionResult<T = void> {
@@ -147,13 +205,18 @@ export interface ActionResult<T = void> {
 
 export interface InitPayload {
   needsV1Migration: boolean;
+  appVersion: string;
   settings: AppSettings;
   filters: FilterSettings;
   workspacePath: string;
   workspaceExists: boolean;
+  workspaces: WorkspaceRecord[];
+  templates: ProjectTemplate[];
+  defaultTemplateId: string;
   bins: GlobalBin[];
   logs: MediaLogsState;
   hotlinks: HotlinkItem[];
+  updateInfo: UpdateInfo | null;
 }
 
 export interface V1MigrationPayload {
@@ -166,7 +229,10 @@ export interface V1MigrationPayload {
   logsData?: Record<string, { img?: string; date?: string }> | null;
   projectOrders?: Record<string, string[]>;
   folderOrders?: Record<string, string[]>;
-  projectNotes?: Record<string, Partial<ProjectNotesData> & { sourceUrl?: string; timestamps?: TimestampItem[] }>;
+  projectNotes?: Record<
+    string,
+    Partial<ProjectNotesData> & { sourceUrl?: string; timestamps?: TimestampItem[] }
+  >;
 }
 
 export interface ProjectListResponse {
@@ -186,7 +252,13 @@ export interface WindowApi {
   migrateV1(payload: V1MigrationPayload): Promise<InitPayload>;
   saveSettings(settings: AppSettings): Promise<ActionResult>;
   saveFilters(filters: FilterSettings): Promise<ActionResult>;
-  setWorkspace(workspacePath: string): Promise<ActionResult>;
+  setWorkspace(workspacePath: string): Promise<ActionResult<WorkspaceRecord[]>>;
+  pinWorkspace(workspacePath: string, pinned: boolean): Promise<ActionResult<WorkspaceRecord[]>>;
+  removeWorkspace(workspacePath: string): Promise<ActionResult<WorkspaceRecord[]>>;
+  saveTemplates(
+    templates: ProjectTemplate[],
+    defaultTemplateId: string
+  ): Promise<ActionResult>;
 
   // Global Bins
   getBins(forceRefresh?: boolean | string): Promise<GlobalBin[]>;
@@ -197,7 +269,11 @@ export interface WindowApi {
   // Media Logs & Hotlinks
   getLogs(): Promise<MediaLogsState>;
   saveLogs(logs: MediaLogsState): Promise<ActionResult>;
-  saveLogImageFromBuffer(platform: string, fileName: string, buffer: ArrayBuffer): Promise<ActionResult<MediaLogsState>>;
+  saveLogImageFromBuffer(
+    platform: string,
+    fileName: string,
+    buffer: ArrayBuffer
+  ): Promise<ActionResult<MediaLogsState>>;
   saveLogImageFromClipboard(platform: string): Promise<ActionResult<MediaLogsState>>;
   clearLog(platform: string): Promise<ActionResult<MediaLogsState>>;
   clearAllLogs(): Promise<ActionResult<MediaLogsState>>;
@@ -217,18 +293,26 @@ export interface WindowApi {
   // Workspace & Filesystem
   selectFolder(title?: string): Promise<string | null>;
   selectCookieFile(): Promise<string | null>;
-  selectLocalFile(): Promise<{ path: string; name: string } | null>;
+  selectLocalFiles(): Promise<StagedFileItem[]>;
+  inspectFiles(filePaths: string[]): Promise<StagedFileItem[]>;
   listProjects(workspacePath: string, forceRefresh?: boolean): Promise<ProjectListResponse>;
-  createProject(workspacePath: string, projectName: string): Promise<ActionResult<{ name: string; path: string }>>;
+  createProject(
+    workspacePath: string,
+    projectName: string,
+    templateId?: string
+  ): Promise<ActionResult<{ name: string; path: string }>>;
   openProject(projectPath: string): Promise<ActionResult<SubfolderListResponse>>;
   closeProject(): Promise<ActionResult>;
   listSubfolders(projectPath: string, forceRefresh?: boolean): Promise<SubfolderListResponse>;
-  createSubfolder(projectPath: string, relativeFolder: string): Promise<ActionResult<{ normalized: string }>>;
+  createSubfolder(
+    projectPath: string,
+    relativeFolder: string
+  ): Promise<ActionResult<{ normalized: string }>>;
   deletePath(targetPath: string): Promise<ActionResult>;
   openExplorer(targetPath: string): Promise<ActionResult>;
   pathExists(targetPath: string): Promise<boolean>;
 
-  // Downloads & Transfers
+  // Downloads & Bulk Transfers
   runDownload(req: DownloadRequest): Promise<ActionResult>;
   cancelAllDownloads(): Promise<ActionResult>;
 
@@ -236,13 +320,18 @@ export interface WindowApi {
   setAlwaysOnTop(isPinned: boolean): Promise<void>;
   openExternal(url: string): Promise<ActionResult>;
   readClipboardText(): Promise<string>;
+  checkForUpdates(force?: boolean): Promise<UpdateInfo>;
+  getAppVersion(): Promise<string>;
   getPathForFile(file: File): string;
   toMediaUrl(filePath: string, cacheBust?: number): string;
 
-  // Subscriptions (return unsubscribe function)
+  // Subscriptions
   onLog(cb: (event: LogMessageEvent) => void): () => void;
   onProgress(cb: (event: ProgressEvent) => void): () => void;
+  onJobUpdate(cb: (event: JobUpdateEvent) => void): () => void;
   onWorkspaceChanged(cb: () => void): () => void;
   onProjectChanged(cb: (projectPath: string) => void): () => void;
   onBinsChanged(cb: (bins: GlobalBin[]) => void): () => void;
+  onClipboardUrl(cb: (event: ClipboardUrlEvent) => void): () => void;
+  onUpdateAvailable(cb: (info: UpdateInfo) => void): () => void;
 }

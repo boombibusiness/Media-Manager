@@ -9,23 +9,32 @@ import type {
   HotlinkItem,
   MediaLogsState,
   ProjectNotesData,
+  ProjectTemplate,
+  UpdateInfo,
   V1MigrationPayload,
+  WorkspaceRecord,
 } from '../../shared/types';
 import {
+  BUILTIN_PROJECT_TEMPLATES,
   DEFAULT_FILTERS,
   DEFAULT_LOG_SLOTS,
   DEFAULT_SETTINGS,
+  MAX_RECENT_WORKSPACES,
 } from '../../shared/constants';
 import { normalizePathKey } from './paths';
 
 interface SettingsFile {
   settings: AppSettings;
   filters: FilterSettings;
+  updateInfo?: UpdateInfo | null;
 }
 
 interface WorkspacesFile {
   workspacePath: string;
+  workspaces: WorkspaceRecord[];
   bins: Array<{ name: string; path: string }>;
+  templates: ProjectTemplate[];
+  defaultTemplateId: string;
 }
 
 interface ProjectsMetaFile {
@@ -107,16 +116,27 @@ function parseLegacyDate(dateStr?: string): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
+function cloneBuiltInTemplates(): ProjectTemplate[] {
+  return BUILTIN_PROJECT_TEMPLATES.map((t) => ({
+    ...t,
+    folders: [...t.folders],
+  }));
+}
+
 export class AppStore {
   private readonly dataDir: string;
   private readonly migrationSentinel: string;
   private settingsFile: SettingsFile = {
     settings: { ...DEFAULT_SETTINGS },
     filters: { ...DEFAULT_FILTERS },
+    updateInfo: null,
   };
   private workspacesFile: WorkspacesFile = {
     workspacePath: '',
+    workspaces: [],
     bins: [],
+    templates: cloneBuiltInTemplates(),
+    defaultTemplateId: 'empty',
   };
   private projectsMeta: ProjectsMetaFile = {
     projectOrders: {},
@@ -157,14 +177,88 @@ export class AppStore {
       this.settingsFile = {
         settings: { ...DEFAULT_SETTINGS, ...(settings.settings ?? {}) },
         filters: { ...DEFAULT_FILTERS, ...(settings.filters ?? {}) },
+        updateInfo: settings.updateInfo ?? null,
       };
     }
 
     if (workspaces) {
+      const wsPath = workspaces.workspacePath ?? '';
+      let wsList: WorkspaceRecord[] = Array.isArray(workspaces.workspaces)
+        ? workspaces.workspaces.filter((w) => w && typeof w.path === 'string' && w.path.trim())
+        : [];
+
+      // Ensure active workspace is included in recent workspaces list
+      if (
+        wsPath &&
+        !wsList.some((w) => normalizePathKey(w.path) === normalizePathKey(wsPath))
+      ) {
+        wsList = [
+          {
+            path: wsPath,
+            name: path.basename(wsPath) || wsPath,
+            pinned: false,
+            lastOpenedAt: Date.now(),
+          },
+          ...wsList,
+        ];
+      }
+
+      let templatesChanged = false;
+      let loadedTemplates =
+        Array.isArray(workspaces.templates) && workspaces.templates.length > 0
+          ? workspaces.templates.filter((t) => {
+              // Remove legacy unmodified K-Pop edit preset if present
+              const isLegacyKpop =
+                t.id === 'kpop-edit' &&
+                t.builtIn &&
+                t.name === 'K-Pop edit';
+              if (isLegacyKpop) {
+                templatesChanged = true;
+                return false;
+              }
+              return true;
+            }).map((t) => {
+              if (t.id === 'standard-edit') {
+                const needsRename = t.name === 'Standard edit';
+                const needsUnlock = Boolean(t.builtIn);
+                if (needsRename || needsUnlock) {
+                  templatesChanged = true;
+                  return {
+                    ...t,
+                    name: needsRename ? 'Standard Edit' : t.name,
+                    builtIn: false,
+                  };
+                }
+              }
+              return t;
+            })
+          : cloneBuiltInTemplates();
+
+      if (loadedTemplates.length === 0) {
+        loadedTemplates = cloneBuiltInTemplates();
+        templatesChanged = true;
+      }
+
+      const defaultTemplateId =
+        workspaces.defaultTemplateId &&
+        loadedTemplates.some((t) => t.id === workspaces.defaultTemplateId)
+          ? workspaces.defaultTemplateId
+          : loadedTemplates[0].id;
+      if (defaultTemplateId !== workspaces.defaultTemplateId) {
+        templatesChanged = true;
+      }
+
       this.workspacesFile = {
-        workspacePath: workspaces.workspacePath ?? '',
+        workspacePath: wsPath,
+        workspaces: this.trimWorkspaces(wsList),
         bins: Array.isArray(workspaces.bins) ? workspaces.bins : [],
+        templates: loadedTemplates,
+        defaultTemplateId,
       };
+
+      if (templatesChanged) {
+        await this.writeJson('workspaces.json', this.workspacesFile);
+      }
     }
 
     if (projectsMeta) {
@@ -220,6 +314,7 @@ export class AppStore {
 
     if (typeof payload.workspace === 'string' && payload.workspace.trim()) {
       this.workspacesFile.workspacePath = payload.workspace;
+      this.upsertWorkspaceRecord(payload.workspace);
     }
 
     if (Array.isArray(payload.favorites) && payload.favorites.length > 0) {
@@ -313,12 +408,82 @@ export class AppStore {
     await this.writeJson('settings.json', this.settingsFile);
   }
 
+  getUpdateInfo(): UpdateInfo | null {
+    return this.settingsFile.updateInfo ? { ...this.settingsFile.updateInfo } : null;
+  }
+
+  async saveUpdateInfo(info: UpdateInfo | null): Promise<void> {
+    this.settingsFile.updateInfo = info;
+    await this.writeJson('settings.json', this.settingsFile);
+  }
+
   getWorkspacePath(): string {
     return this.workspacesFile.workspacePath;
   }
 
-  async setWorkspacePath(workspacePath: string): Promise<void> {
+  getWorkspaces(): WorkspaceRecord[] {
+    return this.workspacesFile.workspaces.map((w) => ({
+      ...w,
+      exists: fs.existsSync(w.path),
+    }));
+  }
+
+  async setWorkspacePath(workspacePath: string): Promise<WorkspaceRecord[]> {
     this.workspacesFile.workspacePath = workspacePath;
+    if (workspacePath && workspacePath.trim()) {
+      this.upsertWorkspaceRecord(workspacePath);
+    }
+    await this.writeJson('workspaces.json', this.workspacesFile);
+    return this.getWorkspaces();
+  }
+
+  async setWorkspacePinned(workspacePath: string, pinned: boolean): Promise<WorkspaceRecord[]> {
+    const key = normalizePathKey(workspacePath);
+    const target = this.workspacesFile.workspaces.find((w) => normalizePathKey(w.path) === key);
+    if (target) {
+      target.pinned = pinned;
+      this.workspacesFile.workspaces = this.trimWorkspaces(this.workspacesFile.workspaces);
+      await this.writeJson('workspaces.json', this.workspacesFile);
+    }
+    return this.getWorkspaces();
+  }
+
+  async removeWorkspace(workspacePath: string): Promise<WorkspaceRecord[]> {
+    const key = normalizePathKey(workspacePath);
+    this.workspacesFile.workspaces = this.workspacesFile.workspaces.filter(
+      (w) => normalizePathKey(w.path) !== key
+    );
+    await this.writeJson('workspaces.json', this.workspacesFile);
+    return this.getWorkspaces();
+  }
+
+  getTemplates(): ProjectTemplate[] {
+    return this.workspacesFile.templates.map((t) => ({ ...t, folders: [...t.folders] }));
+  }
+
+  getDefaultTemplateId(): string {
+    return this.workspacesFile.defaultTemplateId;
+  }
+
+  async saveTemplates(templates: ProjectTemplate[], defaultTemplateId: string): Promise<void> {
+    const cleaned = templates
+      .filter((t) => t && t.id && t.name.trim())
+      .map((t) => ({
+        id: t.id,
+        name: t.name.trim(),
+        folders: Array.isArray(t.folders)
+          ? t.folders.map((f) => f.trim()).filter(Boolean)
+          : [],
+        builtIn: Boolean(t.builtIn),
+      }));
+
+    const finalTemplates = cleaned.length > 0 ? cleaned : cloneBuiltInTemplates();
+    const validDefault = finalTemplates.some((t) => t.id === defaultTemplateId)
+      ? defaultTemplateId
+      : finalTemplates[0].id;
+
+    this.workspacesFile.templates = finalTemplates;
+    this.workspacesFile.defaultTemplateId = validDefault;
     await this.writeJson('workspaces.json', this.workspacesFile);
   }
 
@@ -442,6 +607,36 @@ export class AppStore {
     await this.writeJson('stats-cache.json', this.statsCache);
   }
 
+  private upsertWorkspaceRecord(workspacePath: string): void {
+    const key = normalizePathKey(workspacePath);
+    const existing = this.workspacesFile.workspaces.find((w) => normalizePathKey(w.path) === key);
+    const name = path.basename(workspacePath) || workspacePath;
+    if (existing) {
+      existing.path = workspacePath;
+      existing.name = name;
+      existing.lastOpenedAt = Date.now();
+    } else {
+      this.workspacesFile.workspaces.unshift({
+        path: workspacePath,
+        name,
+        pinned: false,
+        lastOpenedAt: Date.now(),
+      });
+    }
+    this.workspacesFile.workspaces = this.trimWorkspaces(this.workspacesFile.workspaces);
+  }
+
+  private trimWorkspaces(list: WorkspaceRecord[]): WorkspaceRecord[] {
+    const pinned = list
+      .filter((w) => w.pinned)
+      .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+    const recent = list
+      .filter((w) => !w.pinned)
+      .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
+      .slice(0, MAX_RECENT_WORKSPACES);
+    return [...pinned, ...recent];
+  }
+
   private pruneStatsCache(): void {
     const keys = Object.keys(this.statsCache.entries);
     if (keys.length <= MAX_STATS_CACHE_ENTRIES) return;
@@ -488,7 +683,6 @@ export class AppStore {
         try {
           await fsp.rename(tmpPath, filePath);
         } catch {
-          // Windows antivirus / transient EPERM fallback
           await fsp.writeFile(filePath, serialized, 'utf8');
           await fsp.unlink(tmpPath).catch(() => {});
         }

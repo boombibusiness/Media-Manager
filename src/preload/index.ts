@@ -3,14 +3,18 @@ import { IPC } from '../shared/channels';
 import { MEDIA_PROTOCOL } from '../shared/constants';
 import type {
   AppSettings,
+  ClipboardUrlEvent,
   DownloadRequest,
   FilterSettings,
   GlobalBin,
   HotlinkItem,
+  JobUpdateEvent,
   LogMessageEvent,
   MediaLogsState,
   ProgressEvent,
   ProjectNotesData,
+  ProjectTemplate,
+  UpdateInfo,
   V1MigrationPayload,
   WindowApi,
 } from '../shared/types';
@@ -34,6 +38,12 @@ const api: WindowApi = {
     ipcRenderer.invoke(IPC.STORAGE_SAVE_FILTERS, filters),
   setWorkspace: (workspacePath: string) =>
     ipcRenderer.invoke(IPC.STORAGE_SET_WORKSPACE, workspacePath),
+  pinWorkspace: (workspacePath: string, pinned: boolean) =>
+    ipcRenderer.invoke(IPC.STORAGE_PIN_WORKSPACE, workspacePath, pinned),
+  removeWorkspace: (workspacePath: string) =>
+    ipcRenderer.invoke(IPC.STORAGE_REMOVE_WORKSPACE, workspacePath),
+  saveTemplates: (templates: ProjectTemplate[], defaultTemplateId: string) =>
+    ipcRenderer.invoke(IPC.STORAGE_SAVE_TEMPLATES, templates, defaultTemplateId),
 
   // Global Bins
   getBins: (forceRefresh?: boolean | string) =>
@@ -74,11 +84,12 @@ const api: WindowApi = {
   // Workspace & Filesystem
   selectFolder: (title?: string) => ipcRenderer.invoke(IPC.WORKSPACE_SELECT_FOLDER, title),
   selectCookieFile: () => ipcRenderer.invoke(IPC.WORKSPACE_SELECT_COOKIE_FILE),
-  selectLocalFile: () => ipcRenderer.invoke(IPC.WORKSPACE_SELECT_LOCAL_FILE),
+  selectLocalFiles: () => ipcRenderer.invoke(IPC.WORKSPACE_SELECT_LOCAL_FILES),
+  inspectFiles: (filePaths: string[]) => ipcRenderer.invoke(IPC.WORKSPACE_INSPECT_FILES, filePaths),
   listProjects: (workspacePath: string, forceRefresh?: boolean) =>
     ipcRenderer.invoke(IPC.WORKSPACE_LIST_PROJECTS, workspacePath, forceRefresh),
-  createProject: (workspacePath: string, projectName: string) =>
-    ipcRenderer.invoke(IPC.WORKSPACE_CREATE_PROJECT, workspacePath, projectName),
+  createProject: (workspacePath: string, projectName: string, templateId?: string) =>
+    ipcRenderer.invoke(IPC.WORKSPACE_CREATE_PROJECT, workspacePath, projectName, templateId),
   openProject: (projectPath: string) =>
     ipcRenderer.invoke(IPC.WORKSPACE_OPEN_PROJECT, projectPath),
   closeProject: () => ipcRenderer.invoke(IPC.WORKSPACE_CLOSE_PROJECT),
@@ -90,7 +101,7 @@ const api: WindowApi = {
   openExplorer: (targetPath: string) => ipcRenderer.invoke(IPC.WORKSPACE_OPEN_EXPLORER, targetPath),
   pathExists: (targetPath: string) => ipcRenderer.invoke(IPC.WORKSPACE_PATH_EXISTS, targetPath),
 
-  // Downloads & Transfers
+  // Downloads & Bulk Transfers
   runDownload: (req: DownloadRequest) => ipcRenderer.invoke(IPC.DOWNLOAD_RUN, req),
   cancelAllDownloads: () => ipcRenderer.invoke(IPC.DOWNLOAD_CANCEL_ALL),
 
@@ -99,6 +110,8 @@ const api: WindowApi = {
     ipcRenderer.invoke(IPC.SYSTEM_SET_ALWAYS_ON_TOP, isPinned),
   openExternal: (url: string) => ipcRenderer.invoke(IPC.SYSTEM_OPEN_EXTERNAL, url),
   readClipboardText: () => ipcRenderer.invoke(IPC.SYSTEM_READ_CLIPBOARD_TEXT),
+  checkForUpdates: (force?: boolean) => ipcRenderer.invoke(IPC.SYSTEM_CHECK_UPDATES, force),
+  getAppVersion: () => ipcRenderer.invoke(IPC.SYSTEM_GET_APP_VERSION),
   getPathForFile: (file: File) => {
     try {
       return webUtils.getPathForFile(file) || '';
@@ -115,9 +128,12 @@ const api: WindowApi = {
   // Event Subscriptions
   onLog: (cb: (event: LogMessageEvent) => void) => subscribe(IPC.EVENT_LOG, cb),
   onProgress: (cb: (event: ProgressEvent) => void) => subscribe(IPC.EVENT_PROGRESS, cb),
+  onJobUpdate: (cb: (event: JobUpdateEvent) => void) => subscribe(IPC.EVENT_JOB_UPDATE, cb),
   onWorkspaceChanged: (cb: () => void) => subscribe<void>(IPC.EVENT_WORKSPACE_CHANGED, () => cb()),
   onProjectChanged: (cb: (projectPath: string) => void) => subscribe(IPC.EVENT_PROJECT_CHANGED, cb),
   onBinsChanged: (cb: (bins: GlobalBin[]) => void) => subscribe(IPC.EVENT_BINS_CHANGED, cb),
+  onClipboardUrl: (cb: (event: ClipboardUrlEvent) => void) => subscribe(IPC.EVENT_CLIPBOARD_URL, cb),
+  onUpdateAvailable: (cb: (info: UpdateInfo) => void) => subscribe(IPC.EVENT_UPDATE_AVAILABLE, cb),
 };
 
 contextBridge.exposeInMainWorld('api', api);

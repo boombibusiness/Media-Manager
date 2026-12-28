@@ -12,7 +12,9 @@ import type {
   InitPayload,
   MediaLogsState,
   ProjectNotesData,
+  ProjectTemplate,
   V1MigrationPayload,
+  WorkspaceRecord,
 } from '../../shared/types';
 import type { MainContext } from './context';
 
@@ -39,13 +41,18 @@ export function registerStorageIpc(ctx: MainContext): void {
 
     return {
       needsV1Migration: ctx.store.needsV1Migration(),
+      appVersion: ctx.appVersion,
       settings: ctx.store.getSettings(),
       filters: ctx.store.getFilters(),
       workspacePath,
       workspaceExists,
+      workspaces: ctx.store.getWorkspaces(),
+      templates: ctx.store.getTemplates(),
+      defaultTemplateId: ctx.store.getDefaultTemplateId(),
       bins,
       logs: ctx.store.getLogs(),
       hotlinks: ctx.store.getHotlinks(),
+      updateInfo: ctx.store.getUpdateInfo(),
     };
   };
 
@@ -64,6 +71,11 @@ export function registerStorageIpc(ctx: MainContext): void {
       if (win && !win.isDestroyed()) {
         win.setAlwaysOnTop(Boolean(settings.alwaysOnTop));
       }
+      if (settings.clipboardListener) {
+        await ctx.clipboardWatcher.start();
+      } else {
+        ctx.clipboardWatcher.stop();
+      }
       await ctx.syncWatchersForBins();
       return { ok: true };
     }
@@ -79,13 +91,45 @@ export function registerStorageIpc(ctx: MainContext): void {
 
   ipcMain.handle(
     IPC.STORAGE_SET_WORKSPACE,
-    async (_event, workspacePath: string): Promise<ActionResult> => {
-      await ctx.store.setWorkspacePath(workspacePath);
+    async (_event, workspacePath: string): Promise<ActionResult<WorkspaceRecord[]>> => {
+      const workspaces = await ctx.store.setWorkspacePath(workspacePath);
       if (workspacePath && fs.existsSync(workspacePath)) {
         await ctx.watchers.watchWorkspace(workspacePath);
       } else {
         await ctx.watchers.unwatchWorkspace();
       }
+      return { ok: true, data: workspaces };
+    }
+  );
+
+  ipcMain.handle(
+    IPC.STORAGE_PIN_WORKSPACE,
+    async (
+      _event,
+      workspacePath: string,
+      pinned: boolean
+    ): Promise<ActionResult<WorkspaceRecord[]>> => {
+      const workspaces = await ctx.store.setWorkspacePinned(workspacePath, pinned);
+      return { ok: true, data: workspaces };
+    }
+  );
+
+  ipcMain.handle(
+    IPC.STORAGE_REMOVE_WORKSPACE,
+    async (_event, workspacePath: string): Promise<ActionResult<WorkspaceRecord[]>> => {
+      const workspaces = await ctx.store.removeWorkspace(workspacePath);
+      return { ok: true, data: workspaces };
+    }
+  );
+
+  ipcMain.handle(
+    IPC.STORAGE_SAVE_TEMPLATES,
+    async (
+      _event,
+      templates: ProjectTemplate[],
+      defaultTemplateId: string
+    ): Promise<ActionResult> => {
+      await ctx.store.saveTemplates(templates, defaultTemplateId);
       return { ok: true };
     }
   );

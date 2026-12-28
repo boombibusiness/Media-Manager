@@ -1,9 +1,10 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, clipboard } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IPC } from '../shared/channels';
-import type { GlobalBin, LogMessageEvent } from '../shared/types';
+import { GITHUB_RELEASE_REPO, UPDATE_CHECK_INTERVAL_MS } from '../shared/constants';
+import type { GlobalBin, JobUpdateEvent, LogMessageEvent, UpdateInfo } from '../shared/types';
 import {
   registerMediaProtocolHandler,
   registerMediaProtocolScheme,
@@ -13,6 +14,8 @@ import { FileWatcherManager } from './services/watcher';
 import { ProcessRegistry } from './services/process-registry';
 import { DownloaderService } from './services/downloader';
 import { BinaryUpdater } from './services/updater-bins';
+import { ClipboardWatcher } from './services/clipboard';
+import { checkGitHubRelease } from './services/updater';
 import { scanFolderStats } from './services/scanner';
 import { normalizePathKey, type BinaryLocatorOptions } from './services/paths';
 import { registerStorageIpc } from './ipc/storage.ipc';
@@ -23,7 +26,6 @@ import type { MainContext } from './ipc/context';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Must be registered before app ready
 registerMediaProtocolScheme();
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -55,6 +57,7 @@ function createLogEvent(
 async function bootstrap(): Promise<void> {
   registerMediaProtocolHandler();
 
+  const appVersion = app.getVersion();
   const userDataPath = app.getPath('userData');
   const dataDir = path.join(userDataPath, 'data');
   const logsImagesDir = path.join(userDataPath, 'MediaManagerLogs');
@@ -73,8 +76,12 @@ async function bootstrap(): Promise<void> {
     sendToRenderer(IPC.EVENT_LOG, createLogEvent(message, type));
   };
 
-  const emitProgress = (percent: number) => {
-    sendToRenderer(IPC.EVENT_PROGRESS, { percent });
+  const emitProgress = (percent: number, jobId?: string) => {
+    sendToRenderer(IPC.EVENT_PROGRESS, { percent, jobId });
+  };
+
+  const emitJobUpdate = (event: JobUpdateEvent) => {
+    sendToRenderer(IPC.EVENT_JOB_UPDATE, event);
   };
 
   const getBinSyncLimits = () => {
@@ -152,6 +159,7 @@ async function bootstrap(): Promise<void> {
     {
       onLog: emitLog,
       onProgress: emitProgress,
+      onJobUpdate: emitJobUpdate,
       onTargetUpdated: async (targetDir, isAbsolute) => {
         store.invalidateStatsUnder(targetDir);
         if (isAbsolute) {
@@ -165,18 +173,58 @@ async function bootstrap(): Promise<void> {
     () => binaryUpdater.waitForUpdates()
   );
 
+  const clipboardWatcher = new ClipboardWatcher(
+    async () => {
+      try {
+        return await clipboard.readText();
+      } catch {
+        return '';
+      }
+    },
+    (event) => {
+      sendToRenderer(IPC.EVENT_CLIPBOARD_URL, event);
+    },
+    750
+  );
+
+  const checkForUpdates = async (force = false): Promise<UpdateInfo> => {
+    const cached = store.getUpdateInfo();
+    if (
+      !force &&
+      cached &&
+      !cached.error &&
+      cached.currentVersion === appVersion &&
+      Date.now() - cached.checkedAt < UPDATE_CHECK_INTERVAL_MS
+    ) {
+      return cached;
+    }
+
+    const fresh = await checkGitHubRelease(appVersion, GITHUB_RELEASE_REPO);
+    if (!fresh.error) {
+      await store.saveUpdateInfo(fresh);
+    }
+    if (fresh.hasUpdate) {
+      sendToRenderer(IPC.EVENT_UPDATE_AVAILABLE, fresh);
+    }
+    return fresh;
+  };
+
   const ctx: MainContext = {
+    appVersion,
     getMainWindow: () => mainWindow,
     store,
     watchers,
     downloader,
     registry,
+    clipboardWatcher,
     logsImagesDir,
     emitLog,
     emitProgress,
+    emitJobUpdate,
     getBinSyncLimits,
     getBinsWithStats,
     syncWatchersForBins,
+    checkForUpdates,
   };
 
   registerStorageIpc(ctx);
@@ -187,7 +235,6 @@ async function bootstrap(): Promise<void> {
   const createWindow = () => {
     const iconCandidate = path.join(app.getAppPath(), 'icon.png');
     const preloadPath = path.resolve(__dirname, '../preload/index.cjs');
-
     const isSmokeTest = process.env.MEDIA_MANAGER_SMOKE_TEST === '1';
 
     mainWindow = new BrowserWindow({
@@ -261,8 +308,15 @@ async function bootstrap(): Promise<void> {
   };
 
   createWindow();
+
   if (process.env.MEDIA_MANAGER_SMOKE_TEST !== '1') {
     binaryUpdater.scheduleStartupUpdates();
+    if (store.getSettings().clipboardListener) {
+      clipboardWatcher.start().catch(() => {});
+    }
+    setTimeout(() => {
+      checkForUpdates(false).catch(() => {});
+    }, 3500);
   }
 
   app.on('second-instance', () => {
@@ -279,6 +333,8 @@ async function bootstrap(): Promise<void> {
   });
 
   app.on('before-quit', () => {
+    clipboardWatcher.stop();
+    downloader.cancelActiveTransfers();
     registry.killAll();
     watchers.closeAll().catch(() => {});
     store.flushStatsCache().catch(() => {});

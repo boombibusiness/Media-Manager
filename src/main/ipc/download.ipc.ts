@@ -21,7 +21,8 @@ export function registerDownloadIpc(ctx: MainContext): void {
 
   ipcMain.handle(IPC.DOWNLOAD_CANCEL_ALL, async (): Promise<ActionResult> => {
     ctx.registry.killAll();
-    ctx.emitLog('Cancelled all active background processes.', 'warn');
+    ctx.downloader.cancelActiveTransfers();
+    ctx.emitLog('Cancelled all active downloads and file transfers.', 'warn');
     ctx.emitProgress(0);
     return { ok: true };
   });

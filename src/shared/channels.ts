@@ -5,6 +5,9 @@ export const IPC = {
   STORAGE_SAVE_SETTINGS: 'storage:save-settings',
   STORAGE_SAVE_FILTERS: 'storage:save-filters',
   STORAGE_SET_WORKSPACE: 'storage:set-workspace',
+  STORAGE_PIN_WORKSPACE: 'storage:pin-workspace',
+  STORAGE_REMOVE_WORKSPACE: 'storage:remove-workspace',
+  STORAGE_SAVE_TEMPLATES: 'storage:save-templates',
   STORAGE_GET_BINS: 'storage:get-bins',
   STORAGE_ADD_BIN: 'storage:add-bin',
   STORAGE_REMOVE_BIN: 'storage:remove-bin',
@@ -27,7 +30,8 @@ export const IPC = {
   // Workspace & Filesystem
   WORKSPACE_SELECT_FOLDER: 'workspace:select-folder',
   WORKSPACE_SELECT_COOKIE_FILE: 'workspace:select-cookie-file',
-  WORKSPACE_SELECT_LOCAL_FILE: 'workspace:select-local-file',
+  WORKSPACE_SELECT_LOCAL_FILES: 'workspace:select-local-files',
+  WORKSPACE_INSPECT_FILES: 'workspace:inspect-files',
   WORKSPACE_LIST_PROJECTS: 'workspace:list-projects',
   WORKSPACE_CREATE_PROJECT: 'workspace:create-project',
   WORKSPACE_OPEN_PROJECT: 'workspace:open-project',
@@ -36,10 +40,9 @@ export const IPC = {
   WORKSPACE_CREATE_SUBFOLDER: 'workspace:create-subfolder',
   WORKSPACE_DELETE_PATH: 'workspace:delete-path',
   WORKSPACE_OPEN_EXPLORER: 'workspace:open-explorer',
-  WORKSPACE_REFRESH_BINS: 'workspace:refresh-bins',
   WORKSPACE_PATH_EXISTS: 'workspace:path-exists',
 
-  // Downloader & Local Transfer
+  // Downloader & Bulk Local/ZIP Transfer
   DOWNLOAD_RUN: 'download:run',
   DOWNLOAD_CANCEL_ALL: 'download:cancel-all',
 
@@ -47,11 +50,16 @@ export const IPC = {
   SYSTEM_SET_ALWAYS_ON_TOP: 'system:set-always-on-top',
   SYSTEM_OPEN_EXTERNAL: 'system:open-external',
   SYSTEM_READ_CLIPBOARD_TEXT: 'system:read-clipboard-text',
+  SYSTEM_CHECK_UPDATES: 'system:check-updates',
+  SYSTEM_GET_APP_VERSION: 'system:get-app-version',
 
   // Main -> Renderer Push Events
   EVENT_LOG: 'event:log',
   EVENT_PROGRESS: 'event:progress',
+  EVENT_JOB_UPDATE: 'event:job-update',
   EVENT_WORKSPACE_CHANGED: 'event:workspace-changed',
   EVENT_PROJECT_CHANGED: 'event:project-changed',
   EVENT_BINS_CHANGED: 'event:bins-changed',
+  EVENT_CLIPBOARD_URL: 'event:clipboard-url',
+  EVENT_UPDATE_AVAILABLE: 'event:update-available',
 } as const;
