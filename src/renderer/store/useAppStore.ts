@@ -12,6 +12,7 @@ import type {
   MediaLogsState,
   ProjectEntry,
   ProjectTemplate,
+  RemoveBgBatchDoneEvent,
   RemoveBgJobUpdateEvent,
   RemoveBgModelProgressEvent,
   RemoveBgModelStatus,
@@ -27,6 +28,7 @@ import {
   DEFAULT_LOG_SLOTS,
   DEFAULT_SETTINGS,
 } from '../../shared/constants';
+import type { CropRect } from '../../shared/cutout-math';
 import { collectV1LocalStorageSnapshot } from '../utils/migration';
 
 export type MainTab = 'downloader' | 'logs' | 'hotlinks' | 'removebg';
@@ -46,6 +48,7 @@ export interface RemoveBgJobItem {
   elapsedMs?: number;
   error?: string;
   completedAt?: number;
+  cropRect?: CropRect | null;
 }
 
 export interface ConfirmDialogState {
@@ -81,10 +84,16 @@ export interface PendingDuplicateState {
   resolvedFiles?: Array<{ file: StagedFileItem; conflictAction: DuplicateAction }>;
 }
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastItem {
   id: string;
   message: string;
   type: 'info' | 'success' | 'warn' | 'error';
+  action?: ToastAction;
 }
 
 interface AppState {
@@ -169,7 +178,11 @@ interface AppState {
   setShowNotesModal: (open: boolean) => void;
   setShowUpdateModal: (open: boolean) => void;
   setHelpModal: (modal: HelpModalType) => void;
-  pushToast: (message: string, type?: ToastItem['type']) => void;
+  pushToast: (
+    message: string,
+    type?: ToastItem['type'],
+    options?: { action?: ToastAction; durationMs?: number }
+  ) => void;
   dismissToast: (id: string) => void;
 
   // Clipboard & Updates
@@ -229,6 +242,8 @@ interface AppState {
   runRemoveBgBatch: () => Promise<void>;
   cancelRemoveBgBatch: () => Promise<void>;
   applyRemoveBgJobUpdate: (event: RemoveBgJobUpdateEvent) => void;
+  applyRemoveBgBatchDone: (event: RemoveBgBatchDoneEvent) => void;
+  markRemoveBgJobEdited: (jobId: string, size?: number, cropRect?: CropRect | null) => void;
 }
 
 let progressResetTimer: number | null = null;
@@ -478,12 +493,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   setShowUpdateModal: (open) => set({ showUpdateModal: open }),
   setHelpModal: (modal) => set({ helpModal: modal }),
 
-  pushToast: (message, type = 'info') => {
+  pushToast: (message, type = 'info', options) => {
     const id = `toast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, message, type }] }));
+    set((s) => ({
+      toasts: [...s.toasts.slice(-3), { id, message, type, action: options?.action }],
+    }));
+    const duration = options?.durationMs ?? (options?.action ? 6000 : 3200);
     window.setTimeout(() => {
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
-    }, 3200);
+    }, duration);
   },
 
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
@@ -1319,23 +1337,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         })),
       });
 
-      if (!res.ok && res.error) {
-        state.pushToast(res.error, 'error');
-      } else if (res.ok) {
-        const doneCount = get().removeBgJobs.filter(
-          (j) => runnableIds.has(j.id) && j.status === 'done'
-        ).length;
-        if (doneCount > 0) {
-          state.pushToast(
-            doneCount === 1
-              ? 'Removed background from 1 image'
-              : `Removed backgrounds from ${doneCount} images`,
-            'success'
-          );
-        }
+      if (!res.ok) {
+        set({ removeBgBatchRunning: false });
+        if (res.error) state.pushToast(res.error, 'error');
       }
-    } finally {
+    } catch (err) {
       set({ removeBgBatchRunning: false });
+      state.pushToast((err as Error).message || 'Failed to start Remove BG batch', 'error');
     }
   },
 
@@ -1365,6 +1373,59 @@ export const useAppStore = create<AppState>((set, get) => ({
               elapsedMs: event.elapsedMs ?? j.elapsedMs,
               error: event.error,
               completedAt: event.status === 'done' ? Date.now() : j.completedAt,
+            }
+          : j
+      ),
+    }));
+  },
+
+  applyRemoveBgBatchDone: (event) => {
+    set({ removeBgBatchRunning: false });
+    if (event.cancelled || (event.saved === 0 && event.failed === 0)) {
+      return;
+    }
+
+    const message =
+      event.failed > 0
+        ? `Remove BG finished — ${event.saved} saved, ${event.failed} failed`
+        : `Remove BG complete — ${event.saved} ${event.saved === 1 ? 'image' : 'images'} saved`;
+
+    const onRemoveBgTab = get().activeTab === 'removebg';
+    let action: ToastAction | undefined;
+    if (!onRemoveBgTab) {
+      action = {
+        label: 'View',
+        onClick: () => {
+          if (!get().settings.showRemoveBgTab) {
+            get().updateSettings({ showRemoveBgTab: true });
+          }
+          set({ activeTab: 'removebg' });
+        },
+      };
+    } else if (event.outputDir) {
+      action = {
+        label: 'Open folder',
+        onClick: () => {
+          window.api.openExplorer(event.outputDir);
+        },
+      };
+    }
+
+    get().pushToast(message, event.failed > 0 ? 'warn' : 'success', {
+      action,
+      durationMs: 6500,
+    });
+  },
+
+  markRemoveBgJobEdited: (jobId, size, cropRect) => {
+    set((s) => ({
+      removeBgJobs: s.removeBgJobs.map((j) =>
+        j.id === jobId
+          ? {
+              ...j,
+              size: typeof size === 'number' && size > 0 ? size : j.size,
+              completedAt: Date.now(),
+              cropRect: cropRect === undefined ? j.cropRect : cropRect,
             }
           : j
       ),

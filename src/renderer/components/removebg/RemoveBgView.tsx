@@ -240,12 +240,8 @@ export const RemoveBgView: React.FC = () => {
                 <Cpu size={14} className="text-[#aec6cf]" />
                 Local ONNX models
               </div>
-              <div className="text-[11.5px] text-[#9aa3af] mt-0.5 leading-relaxed">
-                Download <strong className="text-[#eceef2]">either</strong> model below to get
-                started — you only need one.{' '}
-                <strong className="text-[#eceef2]">InSPyReNet Ultra</strong> is recommended for
-                most cutouts; <strong className="text-[#eceef2]">BiRefNet General</strong> is
-                larger (~928 MB) for maximum hair &amp; edge detail. Runs 100% offline.
+              <div className="text-[11.5px] text-[#9aa3af] mt-0.5">
+                Download either model below to get started.
               </div>
             </div>
             {installedModels.length > 0 && (

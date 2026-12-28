@@ -63,6 +63,7 @@ export const IPC = {
   REMOVEBG_SELECT_IMAGES: 'removebg:select-images',
   REMOVEBG_RUN_BATCH: 'removebg:run-batch',
   REMOVEBG_CANCEL_BATCH: 'removebg:cancel-batch',
+  REMOVEBG_SAVE_EDITED: 'removebg:save-edited',
 
   // Main -> Renderer Push Events
   EVENT_LOG: 'event:log',
@@ -75,4 +76,6 @@ export const IPC = {
   EVENT_UPDATE_AVAILABLE: 'event:update-available',
   EVENT_REMOVEBG_MODEL_PROGRESS: 'event:removebg-model-progress',
   EVENT_REMOVEBG_JOB_UPDATE: 'event:removebg-job-update',
+  EVENT_REMOVEBG_BATCH_DONE: 'event:removebg-batch-done',
+  EVENT_NAVIGATE_TAB: 'event:navigate-tab',
 } as const;

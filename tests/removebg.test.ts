@@ -6,6 +6,11 @@ import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LEGACY_REMOVEBG_FILENAMES, REMOVEBG_MODELS } from '../src/shared/constants';
 import {
+  clampCropRect,
+  computeTransparentTrimBounds,
+  isValidPngBytes,
+} from '../src/shared/cutout-math';
+import {
   composeCutoutPngBuffer,
   compositeRgbAndAlpha,
   extractOutputMaskDimensions,
@@ -13,6 +18,7 @@ import {
   prepareRemoveBgImage,
   preprocessRgbToNchw,
   resolveRemoveBgOutputPath,
+  validateEditedCutoutSave,
   validateRemoveBgModelSpec,
 } from '../src/main/services/removebg-math';
 import { RemoveBgService } from '../src/main/services/removebg';
@@ -307,5 +313,92 @@ describe('Remove BG output resolution & model file lifecycle', () => {
     expect(fs.existsSync(strayTmp)).toBe(false);
 
     await svc.dispose();
+  });
+
+  it('validates and atomically saves edited cutout PNGs while rejecting invalid paths/buffers', async () => {
+    const modelsDir = path.join(tmpDir, 'models');
+    const outDir = path.join(tmpDir, 'outputs');
+    await fsp.mkdir(outDir, { recursive: true });
+
+    const validPng = await sharp({
+      create: { width: 16, height: 16, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+
+    expect(isValidPngBytes(validPng)).toBe(true);
+    expect(isValidPngBytes(new Uint8Array([1, 2, 3, 4]))).toBe(false);
+
+    const targetPath = path.join(outDir, 'subject_nobg.png');
+    const known = new Set<string>([path.resolve(targetPath).toLowerCase()]);
+
+    // Reject relative, non-png, unauthorized, empty, and non-PNG magic byte payloads
+    expect(validateEditedCutoutSave('relative/out.png', validPng, known).ok).toBe(false);
+    expect(validateEditedCutoutSave(path.join(outDir, 'subject.jpg'), validPng, known).ok).toBe(false);
+    expect(
+      validateEditedCutoutSave(path.join(tmpDir, 'other', 'bad.png'), validPng, known, [outDir]).ok
+    ).toBe(false);
+    expect(validateEditedCutoutSave(targetPath, new Uint8Array(0), known).ok).toBe(false);
+    expect(validateEditedCutoutSave(targetPath, new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]), known).ok).toBe(false);
+
+    // Valid save via RemoveBgService
+    const svc = new RemoveBgService({
+      modelsDir,
+      workerPath: path.join(tmpDir, 'unused-worker.mjs'),
+      onModelProgress: () => {},
+      onJobUpdate: () => {},
+      onLog: () => {},
+    });
+    svc.registerOutputPath(targetPath);
+
+    const saved = await svc.saveEditedCutout(targetPath, validPng);
+    expect(saved.outputPath).toBe(path.resolve(targetPath));
+    expect(saved.size).toBe(validPng.byteLength);
+    expect(fs.existsSync(targetPath)).toBe(true);
+
+    // Unauthorized save rejects
+    await expect(
+      svc.saveEditedCutout(path.join(tmpDir, 'unauthorized.png'), validPng)
+    ).rejects.toThrow(/authorized/i);
+
+    await svc.dispose();
+  });
+});
+
+describe('Cutout editor transparent trim & crop math', () => {
+  it('computes tight bounding box around non-transparent pixels', () => {
+    const w = 10;
+    const h = 8;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+
+    // Paint opaque pixels from (2, 3) to (7, 5), plus a sub-threshold faint speck at (0, 0)
+    rgba[3] = 4; // alpha <= 8 threshold -> ignored
+    for (let y = 3; y <= 5; y++) {
+      for (let x = 2; x <= 7; x++) {
+        rgba[(y * w + x) * 4 + 3] = 255;
+      }
+    }
+
+    const bounds = computeTransparentTrimBounds(rgba, w, h, 8);
+    expect(bounds).toEqual({ x: 2, y: 3, width: 6, height: 3 });
+
+    // Fully transparent image returns null
+    const empty = new Uint8ClampedArray(w * h * 4);
+    expect(computeTransparentTrimBounds(empty, w, h, 8)).toBeNull();
+  });
+
+  it('clamps crop rects safely within image bounds', () => {
+    expect(clampCropRect({ x: -10, y: 5, width: 500, height: 20 }, 100, 100)).toEqual({
+      x: 0,
+      y: 5,
+      width: 100,
+      height: 20,
+    });
+    expect(clampCropRect({ x: 99.6, y: 99.6, width: 0, height: 0 }, 100, 100)).toEqual({
+      x: 99,
+      y: 99,
+      width: 1,
+      height: 1,
+    });
   });
 });

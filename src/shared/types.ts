@@ -284,6 +284,14 @@ export interface RemoveBgJobUpdateEvent {
   error?: string;
 }
 
+export interface RemoveBgBatchDoneEvent {
+  total: number;
+  saved: number;
+  failed: number;
+  cancelled: boolean;
+  outputDir: string;
+}
+
 export interface DownloadRequest {
   jobId?: string;
   targetSubfolder: string;
@@ -441,6 +449,10 @@ export interface WindowApi {
   selectRemoveBgImages(): Promise<StagedFileItem[]>;
   runRemoveBgBatch(req: RemoveBgBatchRequest): Promise<ActionResult>;
   cancelRemoveBgBatch(): Promise<ActionResult>;
+  saveEditedCutout(
+    outputPath: string,
+    pngBuffer: ArrayBuffer
+  ): Promise<ActionResult<{ outputPath: string; size: number }>>;
 
   // Subscriptions
   onLog(cb: (event: LogMessageEvent) => void): () => void;
@@ -453,4 +465,6 @@ export interface WindowApi {
   onUpdateAvailable(cb: (info: UpdateInfo) => void): () => void;
   onRemoveBgModelProgress(cb: (event: RemoveBgModelProgressEvent) => void): () => void;
   onRemoveBgJobUpdate(cb: (event: RemoveBgJobUpdateEvent) => void): () => void;
+  onRemoveBgBatchDone(cb: (event: RemoveBgBatchDoneEvent) => void): () => void;
+  onNavigateTab(cb: (tab: string) => void): () => void;
 }

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard } from 'electron';
+import { app, BrowserWindow, clipboard, nativeImage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +30,10 @@ import type { MainContext } from './ipc/context';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 registerMediaProtocolScheme();
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.boombi.mediamanager');
+}
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -226,6 +230,9 @@ async function bootstrap(): Promise<void> {
     workerPath,
     onModelProgress: (ev) => sendToRenderer(IPC.EVENT_REMOVEBG_MODEL_PROGRESS, ev),
     onJobUpdate: (ev) => sendToRenderer(IPC.EVENT_REMOVEBG_JOB_UPDATE, ev),
+    onBatchDone: (ev) => {
+      sendToRenderer(IPC.EVENT_REMOVEBG_BATCH_DONE, ev);
+    },
     onLog: emitLog,
   });
 
@@ -256,7 +263,22 @@ async function bootstrap(): Promise<void> {
   registerRemoveBgIpc(ctx);
 
   const createWindow = () => {
-    const iconCandidate = path.join(app.getAppPath(), 'icon.png');
+    const icoCandidate = path.join(app.getAppPath(), 'icon.ico');
+    const pngCandidate = path.join(app.getAppPath(), 'icon.png');
+    const iconCandidate = fs.existsSync(icoCandidate) ? icoCandidate : pngCandidate;
+
+    let appIcon: Electron.NativeImage | undefined;
+    if (fs.existsSync(iconCandidate)) {
+      const loaded = nativeImage.createFromPath(iconCandidate);
+      if (!loaded.isEmpty()) {
+        const size = loaded.getSize();
+        appIcon =
+          size.width > 256 || size.height > 256
+            ? loaded.resize({ width: 256, height: 256, quality: 'best' })
+            : loaded;
+      }
+    }
+
     const preloadPath = path.resolve(__dirname, '../preload/index.cjs');
     const isSmokeTest = process.env.MEDIA_MANAGER_SMOKE_TEST === '1';
 
@@ -268,7 +290,7 @@ async function bootstrap(): Promise<void> {
       show: !isSmokeTest,
       backgroundColor: '#0d0e10',
       title: 'Media Manager',
-      icon: fs.existsSync(iconCandidate) ? iconCandidate : undefined,
+      icon: appIcon,
       autoHideMenuBar: true,
       webPreferences: {
         preload: preloadPath,
@@ -277,6 +299,10 @@ async function bootstrap(): Promise<void> {
         sandbox: true,
       },
     });
+
+    if (appIcon && process.platform === 'win32') {
+      mainWindow.setIcon(appIcon);
+    }
 
     const settings = store.getSettings();
     if (settings.alwaysOnTop && !isSmokeTest) {

@@ -22,6 +22,7 @@ export function registerMediaProtocolScheme(): void {
         standard: true,
         secure: true,
         supportFetchAPI: true,
+        corsEnabled: true,
         bypassCSP: false,
       },
     },
@@ -29,7 +30,7 @@ export function registerMediaProtocolScheme(): void {
 }
 
 export function registerMediaProtocolHandler(): void {
-  protocol.handle(MEDIA_PROTOCOL, (request) => {
+  protocol.handle(MEDIA_PROTOCOL, async (request) => {
     try {
       const url = new URL(request.url);
       const rawPath = url.searchParams.get('path');
@@ -46,7 +47,14 @@ export function registerMediaProtocolHandler(): void {
         return new Response('File not found', { status: 404 });
       }
 
-      return net.fetch(pathToFileURL(resolved).toString());
+      const fileRes = await net.fetch(pathToFileURL(resolved).toString());
+      const headers = new Headers(fileRes.headers);
+      headers.set('Access-Control-Allow-Origin', '*');
+      return new Response(fileRes.body, {
+        status: fileRes.status,
+        statusText: fileRes.statusText,
+        headers,
+      });
     } catch {
       return new Response('Invalid media URL', { status: 400 });
     }

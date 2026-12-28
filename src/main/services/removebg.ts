@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type {
   LogMessageEvent,
+  RemoveBgBatchDoneEvent,
   RemoveBgBatchRequest,
   RemoveBgJobUpdateEvent,
   RemoveBgModelProgressEvent,
@@ -12,7 +13,11 @@ import type {
   RemoveBgModelStatus,
 } from '../../shared/types';
 import { LEGACY_REMOVEBG_FILENAMES, REMOVEBG_MODELS } from '../../shared/constants';
-import { resolveRemoveBgOutputPath, validateRemoveBgModelSpec } from './removebg-math';
+import {
+  resolveRemoveBgOutputPath,
+  validateEditedCutoutSave,
+  validateRemoveBgModelSpec,
+} from './removebg-math';
 
 interface WorkerMessage {
   jobId: string;
@@ -29,6 +34,7 @@ export interface RemoveBgServiceOptions {
   workerPath: string;
   onModelProgress: (event: RemoveBgModelProgressEvent) => void;
   onJobUpdate: (event: RemoveBgJobUpdateEvent) => void;
+  onBatchDone?: (event: RemoveBgBatchDoneEvent) => void;
   onLog: (message: string, type?: LogMessageEvent['type']) => void;
 }
 
@@ -37,9 +43,11 @@ export class RemoveBgService {
   private readonly workerPath: string;
   private readonly onModelProgress: (event: RemoveBgModelProgressEvent) => void;
   private readonly onJobUpdate: (event: RemoveBgJobUpdateEvent) => void;
+  private readonly onBatchDone?: (event: RemoveBgBatchDoneEvent) => void;
   private readonly onLog: (message: string, type?: LogMessageEvent['type']) => void;
 
   private activeDownloads = new Map<string, AbortController>();
+  private knownOutputPaths = new Set<string>();
   private worker: Worker | null = null;
   private batchCancelled = false;
   private batchRunning = false;
@@ -50,7 +58,48 @@ export class RemoveBgService {
     this.workerPath = options.workerPath;
     this.onModelProgress = options.onModelProgress;
     this.onJobUpdate = options.onJobUpdate;
+    this.onBatchDone = options.onBatchDone;
     this.onLog = options.onLog;
+  }
+
+  registerOutputPath(outputPath: string): void {
+    if (outputPath) {
+      this.knownOutputPaths.add(path.resolve(outputPath).toLowerCase());
+    }
+  }
+
+  async saveEditedCutout(
+    outputPath: string,
+    pngBytes: Uint8Array,
+    allowedDirs: readonly string[] = []
+  ): Promise<{ outputPath: string; size: number }> {
+    const check = validateEditedCutoutSave(
+      outputPath,
+      pngBytes,
+      this.knownOutputPaths,
+      allowedDirs
+    );
+    if (!check.ok) {
+      throw new Error(check.error);
+    }
+
+    const resolved = check.resolvedPath;
+    await fsp.mkdir(path.dirname(resolved), { recursive: true });
+    const tmpPath = `${resolved}.mm_edit_${Date.now()}.tmp.png`;
+    try {
+      await fsp.writeFile(tmpPath, pngBytes);
+      const st = await fsp.stat(tmpPath);
+      if (st.size <= 0) {
+        throw new Error('Saved cutout file is empty.');
+      }
+      await fsp.rename(tmpPath, resolved);
+      this.registerOutputPath(resolved);
+      this.onLog(`Saved edited cutout: ${path.basename(resolved)}`, 'success');
+      return { outputPath: resolved, size: st.size };
+    } catch (err) {
+      await fsp.unlink(tmpPath).catch(() => {});
+      throw err;
+    }
   }
 
   getModelsDir(): string {
@@ -316,6 +365,10 @@ export class RemoveBgService {
       this.onJobUpdate({ jobId: item.jobId, status: 'queued', progress: 0 });
     }
 
+    let saved = 0;
+    let failed = 0;
+    let lastOutputDir = req.outputMode === 'folder' && req.outputDir ? req.outputDir : '';
+
     try {
       for (const item of req.items) {
         if (this.batchCancelled) {
@@ -324,6 +377,7 @@ export class RemoveBgService {
         }
 
         if (!fs.existsSync(item.inputPath)) {
+          failed += 1;
           this.onJobUpdate({
             jobId: item.jobId,
             status: 'error',
@@ -351,6 +405,11 @@ export class RemoveBgService {
             inputPath: item.inputPath,
             outputPath,
           });
+          saved += 1;
+          this.registerOutputPath(result.outputPath);
+          if (!lastOutputDir) {
+            lastOutputDir = path.dirname(result.outputPath);
+          }
           this.onJobUpdate({
             jobId: item.jobId,
             status: 'done',
@@ -369,6 +428,7 @@ export class RemoveBgService {
           if (this.batchCancelled) {
             this.onJobUpdate({ jobId: item.jobId, status: 'cancelled', progress: 0 });
           } else {
+            failed += 1;
             const msg = (err as Error).message;
             this.onJobUpdate({
               jobId: item.jobId,
@@ -381,8 +441,16 @@ export class RemoveBgService {
         }
       }
     } finally {
+      const wasCancelled = this.batchCancelled;
       this.batchRunning = false;
       this.activeBatchReject = null;
+      this.onBatchDone?.({
+        total: req.items.length,
+        saved,
+        failed,
+        cancelled: wasCancelled,
+        outputDir: lastOutputDir,
+      });
     }
   }
 

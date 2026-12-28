@@ -99,4 +99,25 @@ export function registerRemoveBgIpc(ctx: MainContext): void {
     await ctx.removeBg.cancelBatch();
     return { ok: true };
   });
+
+  ipcMain.handle(
+    IPC.REMOVEBG_SAVE_EDITED,
+    async (
+      _event,
+      outputPath: string,
+      pngBuffer: ArrayBuffer
+    ): Promise<ActionResult<{ outputPath: string; size: number }>> => {
+      try {
+        const bytes = new Uint8Array(pngBuffer);
+        const allowedDirs = [
+          ctx.store.getWorkspacePath(),
+          ...ctx.store.getBins().map((b) => b.path),
+        ].filter(Boolean);
+        const saved = await ctx.removeBg.saveEditedCutout(outputPath, bytes, allowedDirs);
+        return { ok: true, data: saved };
+      } catch (err) {
+        return { ok: false, error: (err as Error).message };
+      }
+    }
+  );
 }

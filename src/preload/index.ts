@@ -15,6 +15,7 @@ import type {
   ProgressEvent,
   ProjectNotesData,
   ProjectTemplate,
+  RemoveBgBatchDoneEvent,
   RemoveBgBatchRequest,
   RemoveBgJobUpdateEvent,
   RemoveBgModelProgressEvent,
@@ -144,6 +145,8 @@ const api: WindowApi = {
   runRemoveBgBatch: (req: RemoveBgBatchRequest) =>
     ipcRenderer.invoke(IPC.REMOVEBG_RUN_BATCH, req),
   cancelRemoveBgBatch: () => ipcRenderer.invoke(IPC.REMOVEBG_CANCEL_BATCH),
+  saveEditedCutout: (outputPath: string, pngBuffer: ArrayBuffer) =>
+    ipcRenderer.invoke(IPC.REMOVEBG_SAVE_EDITED, outputPath, pngBuffer),
 
   // Event Subscriptions
   onLog: (cb: (event: LogMessageEvent) => void) => subscribe(IPC.EVENT_LOG, cb),
@@ -158,6 +161,9 @@ const api: WindowApi = {
     subscribe(IPC.EVENT_REMOVEBG_MODEL_PROGRESS, cb),
   onRemoveBgJobUpdate: (cb: (event: RemoveBgJobUpdateEvent) => void) =>
     subscribe(IPC.EVENT_REMOVEBG_JOB_UPDATE, cb),
+  onRemoveBgBatchDone: (cb: (event: RemoveBgBatchDoneEvent) => void) =>
+    subscribe(IPC.EVENT_REMOVEBG_BATCH_DONE, cb),
+  onNavigateTab: (cb: (tab: string) => void) => subscribe(IPC.EVENT_NAVIGATE_TAB, cb),
 };
 
 contextBridge.exposeInMainWorld('api', api);

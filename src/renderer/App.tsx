@@ -30,6 +30,8 @@ export const App: React.FC = () => {
   const setUpdateInfo = useAppStore((s) => s.setUpdateInfo);
   const applyRemoveBgModelProgress = useAppStore((s) => s.applyRemoveBgModelProgress);
   const applyRemoveBgJobUpdate = useAppStore((s) => s.applyRemoveBgJobUpdate);
+  const applyRemoveBgBatchDone = useAppStore((s) => s.applyRemoveBgBatchDone);
+  const setActiveTab = useAppStore((s) => s.setActiveTab);
 
   const activeTab = useAppStore((s) => s.activeTab);
   const workspaceReady = useAppStore((s) => s.workspaceReady);
@@ -60,6 +62,14 @@ export const App: React.FC = () => {
     const unsubRemoveBgJob = window.api.onRemoveBgJobUpdate((ev) =>
       applyRemoveBgJobUpdate(ev)
     );
+    const unsubRemoveBgBatchDone = window.api.onRemoveBgBatchDone((ev) =>
+      applyRemoveBgBatchDone(ev)
+    );
+    const unsubNavigateTab = window.api.onNavigateTab((tab) => {
+      if (tab === 'downloader' || tab === 'logs' || tab === 'hotlinks' || tab === 'removebg') {
+        setActiveTab(tab);
+      }
+    });
 
     // Prevent Electron from navigating when files/links are dropped outside target zones
     const onDocDragOver = (e: DragEvent) => {
@@ -101,6 +111,8 @@ export const App: React.FC = () => {
       unsubUpdate();
       unsubRemoveBgModel();
       unsubRemoveBgJob();
+      unsubRemoveBgBatchDone();
+      unsubNavigateTab();
       document.removeEventListener('dragover', onDocDragOver);
       document.removeEventListener('drop', onDocDrop);
     };
@@ -116,6 +128,8 @@ export const App: React.FC = () => {
     setUpdateInfo,
     applyRemoveBgModelProgress,
     applyRemoveBgJobUpdate,
+    applyRemoveBgBatchDone,
+    setActiveTab,
   ]);
 
   return (

@@ -6,6 +6,7 @@ import type {
   RemoveBgPostprocessKind,
   RemoveBgPreprocessKind,
 } from '../../shared/types';
+import { isValidPngBytes } from '../../shared/cutout-math';
 import { getUniqueFilePath } from './paths';
 
 const IMAGENET_MEAN = [0.485, 0.456, 0.406] as const;
@@ -320,4 +321,60 @@ export function validateRemoveBgModelSpec(spec: RemoveBgModelSpec): {
     return { ok: false, error: `Invalid SHA-256 hex digest for ${spec.id}` };
   }
   return { ok: true };
+}
+
+const MAX_EDITED_PNG_BYTES = 150 * 1024 * 1024; // 150 MB
+
+/**
+ * Validates that an edited cutout save target is an authorized absolute `.png` path
+ * (must be one of the session's generated cutout paths or inside an allowed directory)
+ * and that the payload is a valid non-empty PNG buffer.
+ */
+export function validateEditedCutoutSave(
+  outputPath: string,
+  pngBytes: Uint8Array,
+  knownOutputPaths: ReadonlySet<string>,
+  allowedDirs: readonly string[] = []
+): { ok: true; resolvedPath: string } | { ok: false; error: string } {
+  if (!outputPath || typeof outputPath !== 'string' || !outputPath.trim()) {
+    return { ok: false, error: 'Missing target output path.' };
+  }
+  if (!path.isAbsolute(outputPath)) {
+    return { ok: false, error: 'Output path must be an absolute path.' };
+  }
+  if (path.extname(outputPath).toLowerCase() !== '.png') {
+    return { ok: false, error: 'Edited cutouts can only be saved to .png files.' };
+  }
+
+  const resolvedPath = path.resolve(outputPath);
+  const normalizedKey = resolvedPath.toLowerCase();
+
+  let isAuthorized = knownOutputPaths.has(normalizedKey);
+  if (!isAuthorized && allowedDirs.length > 0) {
+    for (const dir of allowedDirs) {
+      if (!dir) continue;
+      const resolvedDir = path.resolve(dir);
+      const rel = path.relative(resolvedDir, resolvedPath);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        isAuthorized = true;
+        break;
+      }
+    }
+  }
+
+  if (!isAuthorized) {
+    return { ok: false, error: 'Target path is not an authorized Remove BG cutout output.' };
+  }
+
+  if (!pngBytes || pngBytes.byteLength === 0) {
+    return { ok: false, error: 'Edited PNG buffer is empty.' };
+  }
+  if (pngBytes.byteLength > MAX_EDITED_PNG_BYTES) {
+    return { ok: false, error: 'Edited PNG exceeds maximum allowed size (150 MB).' };
+  }
+  if (!isValidPngBytes(pngBytes)) {
+    return { ok: false, error: 'Payload is not a valid PNG image.' };
+  }
+
+  return { ok: true, resolvedPath };
 }
