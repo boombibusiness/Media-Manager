@@ -16,6 +16,7 @@ import { DownloaderService } from './services/downloader';
 import { BinaryUpdater } from './services/updater-bins';
 import { ClipboardWatcher } from './services/clipboard';
 import { checkGitHubRelease } from './services/updater';
+import { DownloadArchiveStore } from './services/duplicates';
 import { scanFolderStats } from './services/scanner';
 import { normalizePathKey, type BinaryLocatorOptions } from './services/paths';
 import { registerStorageIpc } from './ipc/storage.ipc';
@@ -64,6 +65,8 @@ async function bootstrap(): Promise<void> {
 
   const store = new AppStore(dataDir);
   await store.init();
+  const archive = new DownloadArchiveStore(dataDir);
+  await archive.init();
 
   const emitLog = (message: string, type: LogMessageEvent['type'] = 'normal') => {
     if (
@@ -170,7 +173,8 @@ async function bootstrap(): Promise<void> {
         }
       },
     },
-    () => binaryUpdater.waitForUpdates()
+    () => binaryUpdater.waitForUpdates(),
+    archive
   );
 
   const clipboardWatcher = new ClipboardWatcher(
@@ -213,6 +217,7 @@ async function bootstrap(): Promise<void> {
     appVersion,
     getMainWindow: () => mainWindow,
     store,
+    archive,
     watchers,
     downloader,
     registry,

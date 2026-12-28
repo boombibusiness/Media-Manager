@@ -33,6 +33,12 @@ export type VideoQualityOption =
   | 'worst';
 
 export type ClipboardListenerMode = 'notify' | 'autofill';
+export type DuplicateMode = 'off' | 'ask' | 'autoskip';
+export type DuplicateScope = 'folder' | 'project' | 'global';
+export type AETranscodeScope = '4k' | '2k_4k' | 'all';
+export type AETranscodeCodec = 'prores_422_lt' | 'h264_high';
+export type AETranscodeOriginalMode = 'replace' | 'keep';
+export type DuplicateAction = 'keep' | 'overwrite';
 
 export interface AppSettings {
   alwaysOnTop: boolean;
@@ -52,6 +58,15 @@ export interface AppSettings {
   logCardSize: number;
   clipboardListener: boolean;
   clipboardMode: ClipboardListenerMode;
+  // Phase 4: Duplicate detector, TikTok slideshow, AE Transcoder
+  duplicateMode: DuplicateMode;
+  duplicateScope: DuplicateScope;
+  tiktokSlideshowAudio: boolean;
+  aeTranscodeEnabled: boolean;
+  aeTranscodeScope: AETranscodeScope;
+  aeTranscodeCodec: AETranscodeCodec;
+  aeTranscodeNvenc: boolean;
+  aeTranscodeOriginal: AETranscodeOriginalMode;
 }
 
 export interface FilterSettings {
@@ -163,9 +178,34 @@ export interface ProgressEvent {
 
 export interface JobUpdateEvent {
   jobId: string;
-  status: 'queued' | 'running' | 'done' | 'error';
+  status: 'queued' | 'running' | 'transcoding' | 'done' | 'error';
   progress: number;
   detail?: string;
+}
+
+export interface DuplicateMatch {
+  source: 'archive' | 'local';
+  kind?: 'url' | 'local-file';
+  filePath: string;
+  fileName: string;
+  targetDir: string;
+  sourceFilePath?: string;
+  downloadedAt?: number;
+  url?: string;
+}
+
+export interface DuplicateCheckRequest {
+  url: string;
+  customName: string;
+  targetSubfolder: string;
+  isAbsolute: boolean;
+  activeProjectFolder: string;
+  localFile?: { path: string; name: string; isZip: boolean };
+}
+
+export interface DuplicateCheckResult {
+  isDuplicate: boolean;
+  match?: DuplicateMatch;
 }
 
 export interface ClipboardUrlEvent {
@@ -193,8 +233,16 @@ export interface DownloadRequest {
   activeProjectFolder: string;
   url: string;
   customName: string;
+  duplicateAction?: DuplicateAction;
+  overwriteFilePath?: string;
   stagedFile?: string;
-  stagedFiles?: Array<{ jobId: string; path: string; name: string; isZip: boolean }>;
+  stagedFiles?: Array<{
+    jobId: string;
+    path: string;
+    name: string;
+    isZip: boolean;
+    conflictAction?: DuplicateAction;
+  }>;
 }
 
 export interface ActionResult<T = void> {
@@ -310,9 +358,11 @@ export interface WindowApi {
   ): Promise<ActionResult<{ normalized: string }>>;
   deletePath(targetPath: string): Promise<ActionResult>;
   openExplorer(targetPath: string): Promise<ActionResult>;
+  revealFile(filePath: string): Promise<ActionResult>;
   pathExists(targetPath: string): Promise<boolean>;
 
   // Downloads & Bulk Transfers
+  checkDuplicate(req: DuplicateCheckRequest): Promise<DuplicateCheckResult>;
   runDownload(req: DownloadRequest): Promise<ActionResult>;
   cancelAllDownloads(): Promise<ActionResult>;
 

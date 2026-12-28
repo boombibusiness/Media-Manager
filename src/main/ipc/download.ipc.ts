@@ -1,9 +1,78 @@
 import { ipcMain } from 'electron';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
 import { IPC } from '../../shared/channels';
-import type { ActionResult, DownloadRequest } from '../../shared/types';
+import type {
+  ActionResult,
+  DownloadRequest,
+  DuplicateCheckRequest,
+  DuplicateCheckResult,
+} from '../../shared/types';
+import { isTikTokShortlink, resolveTikTokRedirectUrl } from '../services/downloader';
+import { findLocalTransferConflict } from '../services/transfer';
 import type { MainContext } from './context';
 
 export function registerDownloadIpc(ctx: MainContext): void {
+  ipcMain.handle(
+    IPC.DOWNLOAD_CHECK_DUPLICATE,
+    async (_event, req: DuplicateCheckRequest): Promise<DuplicateCheckResult> => {
+      const settings = ctx.store.getSettings();
+      if (settings.duplicateMode === 'off') {
+        return { isDuplicate: false };
+      }
+
+      const targetDir = req.isAbsolute
+        ? req.targetSubfolder
+        : path.join(req.activeProjectFolder, req.targetSubfolder);
+
+      // Local file drag-and-drop duplicate check
+      if (req.localFile) {
+        const existingPath = await findLocalTransferConflict(req.localFile.path, targetDir, {
+          copy: settings.copyFiles,
+          skipZipExtraction: settings.skipZipExtraction,
+          isZipHint: req.localFile.isZip,
+        });
+        if (!existingPath) return { isDuplicate: false };
+
+        let mtimeMs: number | undefined;
+        try {
+          mtimeMs = (await fsp.stat(existingPath)).mtimeMs;
+        } catch {
+          // ignore
+        }
+
+        return {
+          isDuplicate: true,
+          match: {
+            source: 'local',
+            kind: 'local-file',
+            filePath: existingPath,
+            fileName: path.basename(existingPath),
+            targetDir: path.resolve(targetDir),
+            sourceFilePath: req.localFile.path,
+            downloadedAt: mtimeMs,
+          },
+        };
+      }
+
+      const rawUrl = (req.url || '').trim();
+      if (!rawUrl) return { isDuplicate: false };
+
+      const urlToCheck = isTikTokShortlink(rawUrl)
+        ? await resolveTikTokRedirectUrl(rawUrl)
+        : rawUrl;
+
+      return ctx.archive.checkDuplicate({
+        url: urlToCheck,
+        customName: req.customName,
+        targetDir,
+        projectPath: req.isAbsolute ? '' : req.activeProjectFolder,
+        scope: settings.duplicateScope || 'project',
+        isolate: settings.isolate,
+      });
+    }
+  );
+
   ipcMain.handle(
     IPC.DOWNLOAD_RUN,
     async (_event, req: DownloadRequest): Promise<ActionResult> => {

@@ -9,6 +9,7 @@ import type {
   AppSettings,
   BrowserOption,
   DownloadRequest,
+  DuplicateAction,
   JobUpdateEvent,
   LogMessageEvent,
 } from '../../shared/types';
@@ -22,6 +23,8 @@ import {
 import { ProcessRegistry } from './process-registry';
 import { extractZipStreaming } from './archive';
 import { shouldExtractZip, transferFileStreaming } from './transfer';
+import { DownloadArchiveStore } from './duplicates';
+import { transcodeVideoForAE } from './transcoder';
 
 export type PlatformKind = 'youtube' | 'tiktok' | 'reddit' | 'twitter' | 'instagram' | 'generic';
 
@@ -43,6 +46,12 @@ export interface RedditMediaItem {
   backup: string | null;
 }
 
+export type DirSnapshot = Map<string, number>;
+
+const FILE_PRINT_PREFIX = '__MM_FILE__';
+const VIDEO_EXTENSIONS = new Set(['.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi']);
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif']);
+
 const HEIGHT_LIMITS: Record<string, number> = {
   '4k': 2160,
   '2k': 1440,
@@ -54,9 +63,159 @@ const HEIGHT_LIMITS: Record<string, number> = {
   '144p': 144,
 };
 
+function getPythonUtf8Env(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PYTHONUTF8: '1',
+    PYTHONIOENCODING: 'utf-8',
+  };
+}
+
 function matchesHost(hostname: string, domain: string): boolean {
   const host = hostname.toLowerCase();
   return host === domain || host.endsWith(`.${domain}`);
+}
+
+export async function snapshotDirFiles(dirPath: string): Promise<DirSnapshot> {
+  const snap: DirSnapshot = new Map();
+  try {
+    const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const full = path.join(dirPath, entry.name);
+      try {
+        const st = await fsp.stat(full);
+        snap.set(full, st.mtimeMs);
+      } catch {
+        // ignore transient file
+      }
+    }
+  } catch {
+    // ignore missing dir
+  }
+  return snap;
+}
+
+export async function detectNewOrUpdatedFiles(
+  dirPath: string,
+  before: DirSnapshot
+): Promise<string[]> {
+  const detected: string[] = [];
+  try {
+    const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      // Skip temporary partial files
+      if (entry.name.endsWith('.part') || entry.name.endsWith('.ytdl') || entry.name.includes('.mm_tmp_')) {
+        continue;
+      }
+      const full = path.join(dirPath, entry.name);
+      try {
+        const st = await fsp.stat(full);
+        const prevMtime = before.get(full);
+        if (prevMtime === undefined || st.mtimeMs > prevMtime + 5) {
+          detected.push(full);
+        }
+      } catch {
+        // ignore transient
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return detected;
+}
+
+export function isTikTokShortlink(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    const host = u.hostname.toLowerCase();
+    if (host === 'vm.tiktok.com' || host === 'vt.tiktok.com') return true;
+    if (matchesHost(host, 'tiktok.com') && /^\/t\/[a-zA-Z0-9]+/i.test(u.pathname)) return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+export function isTikTokPhotoUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    if (!matchesHost(u.hostname, 'tiktok.com')) return false;
+    return /\/photo\/\d+/i.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function isTikTokSlideshowFallbackStderr(stderrText: string): boolean {
+  const lower = (stderrText || '').toLowerCase();
+  return (
+    lower.includes('no video formats found') ||
+    lower.includes('requested format is not available') ||
+    lower.includes('/photo/') ||
+    lower.includes('slideshow')
+  );
+}
+
+export async function resolveTikTokRedirectUrl(
+  rawUrl: string,
+  fetchImpl: typeof fetch = fetch,
+  maxRedirects = 5
+): Promise<string> {
+  let initialImageIndex: string | null = null;
+  try {
+    const orig = new URL(rawUrl.trim());
+    initialImageIndex =
+      orig.searchParams.get('image_index') || orig.searchParams.get('img_index');
+  } catch {
+    // ignore
+  }
+
+  let current = rawUrl.trim();
+  for (let hop = 0; hop < maxRedirects; hop++) {
+    try {
+      let res = await fetchImpl(current, {
+        method: 'HEAD',
+        redirect: 'manual',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        },
+      });
+      if (res.status === 405 || res.status === 403) {
+        res = await fetchImpl(current, {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          },
+        });
+      }
+
+      const location = res.headers.get('location');
+      if (res.status >= 300 && res.status < 400 && location) {
+        current = new URL(location, current).toString();
+        continue;
+      }
+      break;
+    } catch {
+      break;
+    }
+  }
+
+  try {
+    const finalParsed = new URL(current);
+    const preservedIdx =
+      finalParsed.searchParams.get('image_index') ||
+      finalParsed.searchParams.get('img_index') ||
+      initialImageIndex;
+    const base = `${finalParsed.origin}${finalParsed.pathname}`;
+    return preservedIdx ? `${base}?image_index=${encodeURIComponent(preservedIdx)}` : base;
+  } catch {
+    return current;
+  }
 }
 
 export function classifyAndCleanUrl(rawUrl: string): ParsedMediaUrl {
@@ -75,8 +234,11 @@ export function classifyAndCleanUrl(rawUrl: string): ParsedMediaUrl {
   }
 
   if (matchesHost(host, 'tiktok.com')) {
+    // Capture image_index / img_index BEFORE stripping query params
+    const index =
+      parsed.searchParams.get('image_index') || parsed.searchParams.get('img_index');
     const cleanUrl = `${parsed.origin}${parsed.pathname}`;
-    return { platform: 'tiktok', cleanUrl, index: null };
+    return { platform: 'tiktok', cleanUrl, index };
   }
 
   if (matchesHost(host, 'reddit.com') || matchesHost(host, 'redd.it')) {
@@ -106,7 +268,8 @@ export function classifyAndCleanUrl(rawUrl: string): ParsedMediaUrl {
   }
 
   if (matchesHost(host, 'instagram.com')) {
-    const index = parsed.searchParams.get('img_index');
+    const index =
+      parsed.searchParams.get('img_index') || parsed.searchParams.get('image_index');
     const cleanUrl = `${parsed.origin}${parsed.pathname}`;
     return { platform: 'instagram', cleanUrl, index };
   }
@@ -301,6 +464,7 @@ export class DownloaderService {
   private readonly registry: ProcessRegistry;
   private readonly callbacks: DownloaderCallbacks;
   private readonly waitForBinaryUpdates: () => Promise<void>;
+  private readonly archive: DownloadArchiveStore;
   private isRedditBusy = false;
   private activeAbortControllers = new Set<AbortController>();
   private transferQueueTail: Promise<void> = Promise.resolve();
@@ -309,12 +473,14 @@ export class DownloaderService {
     binaryOptions: BinaryLocatorOptions,
     registry: ProcessRegistry,
     callbacks: DownloaderCallbacks,
-    waitForBinaryUpdates: () => Promise<void>
+    waitForBinaryUpdates: () => Promise<void>,
+    archive: DownloadArchiveStore
   ) {
     this.binaryOptions = binaryOptions;
     this.registry = registry;
     this.callbacks = callbacks;
     this.waitForBinaryUpdates = waitForBinaryUpdates;
+    this.archive = archive;
   }
 
   cancelActiveTransfers(): void {
@@ -334,6 +500,10 @@ export class DownloaderService {
       return ['--ffmpeg-location', binDir];
     }
     return [];
+  }
+
+  private getPrintFileArgs(): string[] {
+    return ['--no-simulate', '--print', `after_move:${FILE_PRINT_PREFIX}%(filepath)s`];
   }
 
   private async prepareCookieArgs(
@@ -390,25 +560,45 @@ export class DownloaderService {
   private attachStreamHandlers(
     proc: ReturnType<typeof spawn>,
     isGallery = false,
-    jobId?: string
+    jobId?: string,
+    capturedFiles?: string[],
+    stderrCollector?: { text: string }
   ): void {
     proc.stdout?.on('data', (d: Buffer) => {
-      const text = d.toString().trim();
-      if (!text) return;
-      if (isGallery) {
-        this.callbacks.onLog(text);
-      } else {
-        const pMatch = text.match(/\[download\]\s+(\d+\.?\d*)%/);
-        if (pMatch) this.emitJobProgress(jobId, parseFloat(pMatch[1]));
-        if (text.includes('[download]') && !text.includes('Destination')) {
-          this.callbacks.onLog(text);
+      const raw = d.toString('utf8');
+      const lines = raw.split(/\r?\n/);
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+
+        if (line.startsWith(FILE_PRINT_PREFIX)) {
+          const fp = line.slice(FILE_PRINT_PREFIX.length).trim();
+          if (fp && capturedFiles && !capturedFiles.includes(fp)) {
+            capturedFiles.push(fp);
+          }
+          continue;
+        }
+
+        if (isGallery) {
+          this.callbacks.onLog(line);
+          const cleanPath = line.replace(/^#\s*/, '').trim();
+          if (cleanPath && capturedFiles && fs.existsSync(cleanPath)) {
+            if (!capturedFiles.includes(cleanPath)) capturedFiles.push(cleanPath);
+          }
+        } else {
+          const pMatch = line.match(/\[download\]\s+(\d+\.?\d*)%/);
+          if (pMatch) this.emitJobProgress(jobId, parseFloat(pMatch[1]));
+          if (line.includes('[download]') && !line.includes('Destination')) {
+            this.callbacks.onLog(line);
+          }
         }
       }
     });
 
     proc.stderr?.on('data', (d: Buffer) => {
-      const errText = d.toString().trim();
+      const errText = d.toString('utf8').trim();
       if (!errText) return;
+      if (stderrCollector) stderrCollector.text += errText + '\n';
       if (
         errText.includes('JavaScript runtime') ||
         errText.includes('No video formats found') ||
@@ -424,13 +614,270 @@ export class DownloaderService {
     });
   }
 
+  private mergeCapturedWithDiff(captured: string[], diffFiles: string[]): string[] {
+    const valid = new Map<string, string>();
+    for (const p of captured) {
+      if (p && fs.existsSync(p)) {
+        valid.set(path.resolve(p).toLowerCase(), path.resolve(p));
+      }
+    }
+    for (const p of diffFiles) {
+      if (p && fs.existsSync(p)) {
+        valid.set(path.resolve(p).toLowerCase(), path.resolve(p));
+      }
+    }
+    return Array.from(valid.values());
+  }
+
+  private async postProcessAndArchive(
+    capturedFiles: string[],
+    diffFiles: string[],
+    archiveUrl: string,
+    req: DownloadRequest,
+    targetDir: string,
+    settings: AppSettings
+  ): Promise<string[]> {
+    const projectPath = req.isAbsolute ? '' : req.activeProjectFolder;
+    const allFiles = this.mergeCapturedWithDiff(capturedFiles, diffFiles);
+    const finalPaths: string[] = [];
+
+    for (const originalPath of allFiles) {
+      if (!originalPath || !fs.existsSync(originalPath)) continue;
+
+      let finalPath = originalPath;
+      if (settings.aeTranscodeEnabled && !settings.audioOnly) {
+        const ext = path.extname(originalPath).toLowerCase();
+        if (VIDEO_EXTENSIONS.has(ext)) {
+          const res = await transcodeVideoForAE(originalPath, settings, {
+            binaryOptions: this.binaryOptions,
+            registry: this.registry,
+            onLog: this.callbacks.onLog,
+            onTranscodeStart: (detail) => {
+              if (req.jobId) {
+                this.callbacks.onJobUpdate({
+                  jobId: req.jobId,
+                  status: 'transcoding',
+                  progress: 0,
+                  detail,
+                });
+              }
+            },
+            onProgress: (pct) => {
+              this.callbacks.onProgress(pct, req.jobId);
+              if (req.jobId) {
+                this.callbacks.onJobUpdate({
+                  jobId: req.jobId,
+                  status: 'transcoding',
+                  progress: pct,
+                });
+              }
+            },
+          });
+          finalPath = res.outputPath;
+        }
+      }
+
+      finalPaths.push(finalPath);
+      await this.archive.recordDownload({
+        url: archiveUrl,
+        filePath: finalPath,
+        targetDir,
+        projectPath,
+        isolate: settings.isolate,
+      });
+    }
+
+    return finalPaths;
+  }
+
+  private async runTikTokSlideshow(params: {
+    resolvedCleanUrl: string;
+    archiveUrl: string;
+    targetDir: string;
+    imgFormat: string;
+    audioFormat: string;
+    cookieArgs: string[];
+    ffmpegArgs: string[];
+    req: DownloadRequest;
+    settings: AppSettings;
+    index: string | null;
+  }): Promise<boolean> {
+    const {
+      resolvedCleanUrl,
+      archiveUrl,
+      targetDir,
+      imgFormat,
+      audioFormat,
+      cookieArgs,
+      ffmpegArgs,
+      req,
+      settings,
+      index,
+    } = params;
+
+    const gallerydl = this.getBin('gallery-dl');
+    const ytdlp = this.getBin('yt-dlp');
+    const imageFilter = "extension in ('jpg','jpeg','png','webp')";
+    const isolateIndex = settings.isolate && index ? parseInt(index, 10) : null;
+    const isIsolatingSlide = Boolean(isolateIndex && isolateIndex >= 1);
+
+    // Stage into a temp dir when isolating a specific slide so if TikTok's extractor ignores --range,
+    // we cleanly slice and keep ONLY slide #N without cluttering targetDir.
+    const tmpSlideDir = isIsolatingSlide
+      ? await fsp.mkdtemp(path.join(os.tmpdir(), 'mm_tt_slide_'))
+      : null;
+    const downloadDest = tmpSlideDir ?? targetDir;
+    const beforeSnap = await snapshotDirFiles(downloadDest);
+    const capturedImages: string[] = [];
+
+    const gArgs = [
+      '--filter',
+      imageFilter,
+      ...(isIsolatingSlide ? ['--range', String(isolateIndex)] : []),
+      ...cookieArgs,
+      '-D',
+      downloadDest,
+      '-f',
+      `${imgFormat}.{extension}`,
+      resolvedCleanUrl,
+    ];
+
+    this.callbacks.onLog(
+      isIsolatingSlide
+        ? `Detected TikTok photo slideshow — isolating slide #${isolateIndex} via gallery-dl...`
+        : 'Detected TikTok photo slideshow — downloading slides via gallery-dl...'
+    );
+
+    const gCode = await new Promise<number>((resolve) => {
+      const gProc = this.registry.track(
+        spawn(gallerydl, gArgs, { env: getPythonUtf8Env(), windowsHide: true })
+      );
+      this.attachStreamHandlers(gProc, true, req.jobId, capturedImages);
+      gProc.on('close', (code) => resolve(code ?? -1));
+    });
+
+    let finalSavedImages: string[] = [];
+    try {
+      const diffFiles = await detectNewOrUpdatedFiles(downloadDest, beforeSnap);
+      let candidateImages = this.mergeCapturedWithDiff(capturedImages, diffFiles).filter((fp) =>
+        IMAGE_EXTENSIONS.has(path.extname(fp).toLowerCase())
+      );
+
+      if (tmpSlideDir) {
+        // Natural numeric sort so _1, _2, ..., _10 order properly
+        candidateImages.sort((a, b) =>
+          path.basename(a).localeCompare(path.basename(b), undefined, { numeric: true })
+        );
+
+        let chosen: string | null = null;
+        if (candidateImages.length === 1) {
+          chosen = candidateImages[0];
+        } else if (candidateImages.length > 1 && isolateIndex) {
+          const targetIdx = Math.min(isolateIndex - 1, candidateImages.length - 1);
+          chosen = candidateImages[targetIdx];
+          this.callbacks.onLog(
+            `TikTok extractor returned ${candidateImages.length} slides — sliced to slide #${isolateIndex}.`,
+            'warn'
+          );
+        }
+
+        if (chosen && fs.existsSync(chosen)) {
+          const ext = path.extname(chosen);
+          const parsedChosen = path.parse(chosen);
+          // Ensure filename reflects the requested slide index cleanly
+          const desiredName = parsedChosen.name.endsWith(`_${isolateIndex}`)
+            ? `${parsedChosen.name}${ext}`
+            : `${parsedChosen.name.replace(/_\d+$/, '')}_${isolateIndex}${ext}`;
+          const destPath =
+            req.duplicateAction === 'overwrite'
+              ? path.join(targetDir, desiredName)
+              : await getUniqueFilePath(targetDir, desiredName);
+          await fsp.copyFile(chosen, destPath);
+          finalSavedImages = [destPath];
+        }
+      } else {
+        finalSavedImages = candidateImages;
+      }
+    } finally {
+      if (tmpSlideDir) {
+        await fsp.rm(tmpSlideDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+
+    if (finalSavedImages.length > 0 || gCode === 0) {
+      this.callbacks.onLog(
+        isIsolatingSlide
+          ? `TikTok slide #${isolateIndex} saved.`
+          : 'TikTok slideshow images saved.',
+        'success'
+      );
+    } else {
+      this.callbacks.onLog(
+        `gallery-dl exited with code ${gCode} while fetching TikTok slideshow.`,
+        'error'
+      );
+    }
+
+    const capturedAudio: string[] = [];
+    if (settings.tiktokSlideshowAudio) {
+      const beforeAudioSnap = await snapshotDirFiles(targetDir);
+      this.callbacks.onLog('Downloading TikTok slideshow audio (MP3)...');
+      await new Promise<void>((resolve) => {
+        const aProc = this.registry.track(
+          spawn(
+            ytdlp,
+            [
+              ...ffmpegArgs,
+              ...cookieArgs,
+              '--no-playlist',
+              '--ignore-errors',
+              ...this.getPrintFileArgs(),
+              '-x',
+              '--audio-format',
+              'mp3',
+              '--audio-quality',
+              '0',
+              '-o',
+              path.join(targetDir, audioFormat),
+              resolvedCleanUrl,
+            ],
+            { env: getPythonUtf8Env(), windowsHide: true }
+          )
+        );
+        this.attachStreamHandlers(aProc, false, req.jobId, capturedAudio);
+        aProc.on('close', (code) => {
+          if (code === 0) this.callbacks.onLog('TikTok slideshow audio saved (MP3).', 'success');
+          resolve();
+        });
+      });
+      const audioDiff = await detectNewOrUpdatedFiles(targetDir, beforeAudioSnap);
+      for (const f of audioDiff) {
+        if (!capturedAudio.includes(f)) capturedAudio.push(f);
+      }
+    }
+
+    const allSaved = [...finalSavedImages, ...capturedAudio];
+    if (allSaved.length > 0) {
+      const projectPath = req.isAbsolute ? '' : req.activeProjectFolder;
+      await this.archive.recordDownload({
+        url: archiveUrl,
+        filePath: allSaved[0],
+        targetDir,
+        projectPath,
+        isolate: settings.isolate,
+      });
+    }
+
+    return finalSavedImages.length > 0 || gCode === 0 || capturedAudio.length > 0;
+  }
+
   private async downloadRedditImagesDirect(
     items: RedditMediaItem[],
     targetDir: string,
     customName: string,
     postId: string,
     jobId?: string
-  ): Promise<number> {
+  ): Promise<string[]> {
     if (items.length > 1) {
       this.callbacks.onLog(
         `Found ${items.length} images - downloading gallery (please wait, may take a moment)...`,
@@ -439,6 +886,7 @@ export class DownloaderService {
     }
 
     let completed = 0;
+    const savedPaths: string[] = [];
     const concurrency = 3;
     let currentIndex = 0;
 
@@ -473,6 +921,7 @@ export class DownloaderService {
           : `reddit_${postId}_${i + 1}`;
         const destPath = await getUniqueFilePath(targetDir, `${baseName}.${ext}`);
         await fsp.writeFile(destPath, buf);
+        savedPaths.push(destPath);
         completed++;
         this.emitJobProgress(jobId, Math.round((completed / items.length) * 100));
         this.callbacks.onLog(destPath);
@@ -484,7 +933,7 @@ export class DownloaderService {
       workers.push(worker());
     }
     await Promise.all(workers);
-    return completed;
+    return savedPaths;
   }
 
   async run(req: DownloadRequest, settings: AppSettings): Promise<void> {
@@ -511,6 +960,7 @@ export class DownloaderService {
                 path: req.stagedFile,
                 name: path.basename(req.stagedFile),
                 isZip: req.stagedFile.toLowerCase().endsWith('.zip'),
+                conflictAction: req.duplicateAction,
               },
             ]
           : [];
@@ -529,6 +979,16 @@ export class DownloaderService {
 
     await this.waitForBinaryUpdates();
 
+    if (req.duplicateAction === 'overwrite' && req.overwriteFilePath) {
+      if (fs.existsSync(req.overwriteFilePath)) {
+        await fsp.unlink(req.overwriteFilePath).catch(() => {});
+      }
+    }
+
+    const keepBothSuffix =
+      req.duplicateAction === 'keep' ? `_${Date.now().toString(36).slice(-4)}` : '';
+    const overwriteArgs = req.duplicateAction === 'overwrite' ? ['--force-overwrites'] : [];
+
     const customName = sanitizeCustomName(req.customName || '');
     const parsed = classifyAndCleanUrl(rawUrl);
 
@@ -543,12 +1003,24 @@ export class DownloaderService {
 
     this.callbacks.onLog(`Auth: using ${cookieCtx.label}.`);
 
-    const videoFormat = customName ? `${customName}.%(ext)s` : `%(title)s_%(id)s.%(ext)s`;
-    let imgFormat = customName ? `${customName}_{num}` : `{category}_{id}_{num}`;
+    const videoFormat = customName
+      ? `${customName}${keepBothSuffix}.%(ext)s`
+      : `%(title)s_%(id)s${keepBothSuffix}.%(ext)s`;
+    let imgFormat = customName
+      ? `${customName}${keepBothSuffix}_{num}`
+      : `{category}_{id}${keepBothSuffix}_{num}`;
     if (parsed.platform === 'instagram') {
-      imgFormat = customName ? `${customName}_{num}` : `{category}_{shortcode}_{num}`;
+      imgFormat = customName
+        ? `${customName}${keepBothSuffix}_{num}`
+        : `{category}_{shortcode}${keepBothSuffix}_{num}`;
     } else if (parsed.platform === 'twitter') {
-      imgFormat = customName ? `${customName}_{num}` : `{category}_{tweet_id}_{num}`;
+      imgFormat = customName
+        ? `${customName}${keepBothSuffix}_{num}`
+        : `{category}_{tweet_id}${keepBothSuffix}_{num}`;
+    } else if (parsed.platform === 'tiktok') {
+      imgFormat = customName
+        ? `${customName}${keepBothSuffix}_{num}`
+        : `tiktok_{id}${keepBothSuffix}_{num}`;
     }
 
     this.callbacks.onLog(`Fetching media -> [${path.basename(targetDir)}]`);
@@ -556,50 +1028,150 @@ export class DownloaderService {
     const ytdlp = this.getBin('yt-dlp');
     const gallerydl = this.getBin('gallery-dl');
     const ffmpegArgs = this.getFfmpegLocationArgs();
+    const printArgs = this.getPrintFileArgs();
+    const utf8Env = getPythonUtf8Env();
 
     if (parsed.platform === 'youtube') {
+      const beforeSnap = await snapshotDirFiles(targetDir);
+      const captured: string[] = [];
       const proc = this.registry.track(
-        spawn(ytdlp, [
-          ...ffmpegArgs,
-          '--no-playlist',
-          '--ignore-errors',
-          ...buildVideoDownloadArgs(settings, true),
-          '-o',
-          path.join(targetDir, videoFormat),
-          parsed.cleanUrl,
-        ])
+        spawn(
+          ytdlp,
+          [
+            ...ffmpegArgs,
+            ...overwriteArgs,
+            ...printArgs,
+            '--no-playlist',
+            '--ignore-errors',
+            ...buildVideoDownloadArgs(settings, true),
+            '-o',
+            path.join(targetDir, videoFormat),
+            parsed.cleanUrl,
+          ],
+          { env: utf8Env, windowsHide: true }
+        )
       );
-      this.attachStreamHandlers(proc, false, req.jobId);
-      proc.on('close', (code) => {
-        cookieCtx.cleanup().catch(() => {});
-        if (code === 0) this.callbacks.onLog('Download complete!', 'success');
-        this.emitJobDone(req.jobId, code === 0);
-        this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
+      this.attachStreamHandlers(proc, false, req.jobId, captured);
+      proc.on('close', async (code) => {
+        try {
+          const diffFiles = await detectNewOrUpdatedFiles(targetDir, beforeSnap);
+          if (code === 0 || diffFiles.length > 0) {
+            this.callbacks.onLog('Download complete!', 'success');
+            await this.postProcessAndArchive(
+              captured,
+              diffFiles,
+              rawUrl,
+              req,
+              targetDir,
+              settings
+            );
+          }
+          this.emitJobDone(req.jobId, code === 0 || diffFiles.length > 0);
+          this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
+        } finally {
+          cookieCtx.cleanup().catch(() => {});
+        }
       });
       return;
     }
 
     if (parsed.platform === 'tiktok') {
+      let resolvedFullUrl = rawUrl;
+      let resolvedCleanUrl = parsed.cleanUrl;
+      let slideIndex = parsed.index;
+
+      if (isTikTokShortlink(resolvedCleanUrl)) {
+        this.callbacks.onLog('Resolving TikTok short link...');
+        resolvedFullUrl = await resolveTikTokRedirectUrl(rawUrl);
+        const reparsed = classifyAndCleanUrl(resolvedFullUrl);
+        resolvedCleanUrl = reparsed.cleanUrl;
+        slideIndex = reparsed.index || slideIndex;
+      }
+
+      if (isTikTokPhotoUrl(resolvedCleanUrl) && !settings.audioOnly) {
+        try {
+          const ok = await this.runTikTokSlideshow({
+            resolvedCleanUrl,
+            archiveUrl: resolvedFullUrl,
+            targetDir,
+            imgFormat,
+            audioFormat: videoFormat,
+            cookieArgs: cookieCtx.args,
+            ffmpegArgs,
+            req,
+            settings,
+            index: slideIndex,
+          });
+          this.emitJobDone(req.jobId, ok);
+          this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
+        } finally {
+          cookieCtx.cleanup().catch(() => {});
+        }
+        return;
+      }
+
+      const beforeSnap = await snapshotDirFiles(targetDir);
+      const captured: string[] = [];
+      const stderrCollector = { text: '' };
       const proc = this.registry.track(
-        spawn(ytdlp, [
-          ...ffmpegArgs,
-          ...cookieCtx.args,
-          '--user-agent',
-          'abc',
-          '--no-playlist',
-          '--ignore-errors',
-          ...buildVideoDownloadArgs(settings, false),
-          '-o',
-          path.join(targetDir, videoFormat),
-          parsed.cleanUrl,
-        ])
+        spawn(
+          ytdlp,
+          [
+            ...ffmpegArgs,
+            ...cookieCtx.args,
+            ...overwriteArgs,
+            ...printArgs,
+            '--user-agent',
+            'abc',
+            '--no-playlist',
+            '--ignore-errors',
+            ...buildVideoDownloadArgs(settings, false),
+            '-o',
+            path.join(targetDir, videoFormat),
+            resolvedCleanUrl,
+          ],
+          { env: utf8Env, windowsHide: true }
+        )
       );
-      this.attachStreamHandlers(proc, false, req.jobId);
-      proc.on('close', (code) => {
-        cookieCtx.cleanup().catch(() => {});
-        if (code === 0) this.callbacks.onLog('TikTok Download complete!', 'success');
-        this.emitJobDone(req.jobId, code === 0);
-        this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
+      this.attachStreamHandlers(proc, false, req.jobId, captured, stderrCollector);
+      proc.on('close', async (code) => {
+        try {
+          const diffFiles = await detectNewOrUpdatedFiles(targetDir, beforeSnap);
+          if (code === 0 || diffFiles.length > 0) {
+            this.callbacks.onLog('TikTok Download complete!', 'success');
+            await this.postProcessAndArchive(
+              captured,
+              diffFiles,
+              resolvedFullUrl,
+              req,
+              targetDir,
+              settings
+            );
+            this.emitJobDone(req.jobId, true);
+          } else if (
+            !settings.audioOnly &&
+            isTikTokSlideshowFallbackStderr(stderrCollector.text)
+          ) {
+            const ok = await this.runTikTokSlideshow({
+              resolvedCleanUrl,
+              archiveUrl: resolvedFullUrl,
+              targetDir,
+              imgFormat,
+              audioFormat: videoFormat,
+              cookieArgs: cookieCtx.args,
+              ffmpegArgs,
+              req,
+              settings,
+              index: slideIndex,
+            });
+            this.emitJobDone(req.jobId, ok);
+          } else {
+            this.emitJobDone(req.jobId, false);
+          }
+          this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
+        } finally {
+          cookieCtx.cleanup().catch(() => {});
+        }
       });
       return;
     }
@@ -628,7 +1200,16 @@ export class DownloaderService {
           redditPostId,
           req.jobId
         )
-          .then(() => {
+          .then(async (saved) => {
+            if (saved.length > 0) {
+              await this.archive.recordDownload({
+                url: rawUrl,
+                filePath: saved[0],
+                targetDir,
+                projectPath: req.isAbsolute ? '' : req.activeProjectFolder,
+                isolate: settings.isolate,
+              });
+            }
             this.callbacks.onLog('Media sync complete.', 'success');
             this.emitJobDone(req.jobId, true);
             this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
@@ -644,7 +1225,9 @@ export class DownloaderService {
         return;
       }
 
+      const beforeSnap = await snapshotDirFiles(targetDir);
       const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mm_reddit_'));
+      const captured: string[] = [];
       let redditStderr = '';
 
       const proc = this.registry.track(
@@ -653,6 +1236,8 @@ export class DownloaderService {
           [
             ...ffmpegArgs,
             ...cookieCtx.args,
+            ...overwriteArgs,
+            ...printArgs,
             '--impersonate',
             'chrome',
             '--ies',
@@ -664,21 +1249,29 @@ export class DownloaderService {
             path.join(targetDir, videoFormat),
             parsed.cleanUrl,
           ],
-          { cwd: tmpDir }
+          { cwd: tmpDir, env: utf8Env, windowsHide: true }
         )
       );
 
       proc.stdout?.on('data', (d: Buffer) => {
-        const text = d.toString().trim();
-        const pMatch = text.match(/\[download\]\s+(\d+\.?\d*)%/);
-        if (pMatch) this.emitJobProgress(req.jobId, parseFloat(pMatch[1]));
-        if (text.includes('[download]') && !text.includes('Destination')) {
-          this.callbacks.onLog(text);
+        for (const rawLine of d.toString('utf8').split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          if (line.startsWith(FILE_PRINT_PREFIX)) {
+            const fp = line.slice(FILE_PRINT_PREFIX.length).trim();
+            if (fp && !captured.includes(fp)) captured.push(fp);
+            continue;
+          }
+          const pMatch = line.match(/\[download\]\s+(\d+\.?\d*)%/);
+          if (pMatch) this.emitJobProgress(req.jobId, parseFloat(pMatch[1]));
+          if (line.includes('[download]') && !line.includes('Destination')) {
+            this.callbacks.onLog(line);
+          }
         }
       });
 
       proc.stderr?.on('data', (d: Buffer) => {
-        const errText = d.toString().trim();
+        const errText = d.toString('utf8').trim();
         if (!errText) return;
         redditStderr += errText + '\n';
         if (
@@ -703,8 +1296,17 @@ export class DownloaderService {
 
       proc.on('close', async (ytCode) => {
         try {
-          if (ytCode === 0) {
+          const diffFiles = await detectNewOrUpdatedFiles(targetDir, beforeSnap);
+          if (ytCode === 0 || diffFiles.length > 0) {
             this.callbacks.onLog('Reddit video download complete!', 'success');
+            await this.postProcessAndArchive(
+              captured,
+              diffFiles,
+              rawUrl,
+              req,
+              targetDir,
+              settings
+            );
             this.emitJobDone(req.jobId, true);
             this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
           } else {
@@ -716,13 +1318,22 @@ export class DownloaderService {
                 if (items[idx]) items = [items[idx]];
               }
               try {
-                await this.downloadRedditImagesDirect(
+                const saved = await this.downloadRedditImagesDirect(
                   items,
                   targetDir,
                   customName,
                   redditPostId,
                   req.jobId
                 );
+                if (saved.length > 0) {
+                  await this.archive.recordDownload({
+                    url: rawUrl,
+                    filePath: saved[0],
+                    targetDir,
+                    projectPath: req.isAbsolute ? '' : req.activeProjectFolder,
+                    isolate: settings.isolate,
+                  });
+                }
                 this.callbacks.onLog('Media sync complete.', 'success');
                 ok = true;
               } catch (err) {
@@ -754,80 +1365,135 @@ export class DownloaderService {
       return;
     }
 
+    // X/Twitter, Instagram, Weverse, Pinterest, generic
     if (parsed.index && settings.isolate) {
+      const beforeSnap = await snapshotDirFiles(targetDir);
+      const captured: string[] = [];
       const proc = this.registry.track(
-        spawn(gallerydl, [
-          '--range',
-          parsed.index,
-          ...cookieCtx.args,
-          '-D',
-          targetDir,
-          '-f',
-          `${imgFormat}.{extension}`,
-          parsed.cleanUrl,
-        ])
+        spawn(
+          gallerydl,
+          [
+            '--range',
+            parsed.index,
+            ...cookieCtx.args,
+            '-D',
+            targetDir,
+            '-f',
+            `${imgFormat}.{extension}`,
+            parsed.cleanUrl,
+          ],
+          { env: utf8Env, windowsHide: true }
+        )
       );
-      this.attachStreamHandlers(proc, true, req.jobId);
-      proc.on('close', (code) => {
-        cookieCtx.cleanup().catch(() => {});
-        if (code === 0) {
-          this.callbacks.onLog('Isolated media saved.', 'success');
-        } else {
-          this.callbacks.onLog(
-            `gallery-dl exited with code ${code} - nothing was saved. See the log above for why.`,
-            'error'
+      this.attachStreamHandlers(proc, true, req.jobId, captured);
+      proc.on('close', async (code) => {
+        try {
+          const diffFiles = await detectNewOrUpdatedFiles(targetDir, beforeSnap);
+          const saved = await this.postProcessAndArchive(
+            captured,
+            diffFiles,
+            rawUrl,
+            req,
+            targetDir,
+            settings
           );
+          if (code === 0 || saved.length > 0) {
+            this.callbacks.onLog('Isolated media saved.', 'success');
+          } else {
+            this.callbacks.onLog(
+              `gallery-dl exited with code ${code} - nothing was saved. See the log above for why.`,
+              'error'
+            );
+          }
+          this.emitJobDone(req.jobId, code === 0 || saved.length > 0);
+          this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
+        } finally {
+          cookieCtx.cleanup().catch(() => {});
         }
-        this.emitJobDone(req.jobId, code === 0);
-        this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
       });
       return;
     }
 
+    const beforeVideoSnap = await snapshotDirFiles(targetDir);
+    const capturedVideos: string[] = [];
     const proc = this.registry.track(
-      spawn(ytdlp, [
-        ...ffmpegArgs,
-        ...cookieCtx.args,
-        '--ignore-errors',
-        ...buildVideoDownloadArgs(settings, true),
-        '-o',
-        path.join(targetDir, videoFormat),
-        parsed.cleanUrl,
-      ])
-    );
-    this.attachStreamHandlers(proc, false, req.jobId);
-    proc.on('close', () => {
-      const gProc = this.registry.track(
-        spawn(gallerydl, [
+      spawn(
+        ytdlp,
+        [
+          ...ffmpegArgs,
           ...cookieCtx.args,
-          '--filter',
-          "extension in ['jpg','jpeg','png','webp','gif']",
-          '-D',
-          targetDir,
-          '-f',
-          `${imgFormat}.{extension}`,
+          ...overwriteArgs,
+          ...printArgs,
+          '--ignore-errors',
+          ...buildVideoDownloadArgs(settings, true),
+          '-o',
+          path.join(targetDir, videoFormat),
           parsed.cleanUrl,
-        ])
+        ],
+        { env: utf8Env, windowsHide: true }
+      )
+    );
+    this.attachStreamHandlers(proc, false, req.jobId, capturedVideos);
+    proc.on('close', async () => {
+      const videoDiffFiles = await detectNewOrUpdatedFiles(targetDir, beforeVideoSnap);
+      const beforeImgSnap = await snapshotDirFiles(targetDir);
+      const capturedImages: string[] = [];
+      const gProc = this.registry.track(
+        spawn(
+          gallerydl,
+          [
+            ...cookieCtx.args,
+            '--filter',
+            "extension in ['jpg','jpeg','png','webp','gif']",
+            '-D',
+            targetDir,
+            '-f',
+            `${imgFormat}.{extension}`,
+            parsed.cleanUrl,
+          ],
+          { env: utf8Env, windowsHide: true }
+        )
       );
-      this.attachStreamHandlers(gProc, true, req.jobId);
-      gProc.on('close', (code) => {
-        cookieCtx.cleanup().catch(() => {});
-        if (code === 0) {
-          this.callbacks.onLog('Media sync complete.', 'success');
-        } else {
-          this.callbacks.onLog(
-            `gallery-dl exited with code ${code} - image sync may have failed. See the log above for why.`,
-            'error'
+      this.attachStreamHandlers(gProc, true, req.jobId, capturedImages);
+      gProc.on('close', async (code) => {
+        try {
+          const imgDiffFiles = await detectNewOrUpdatedFiles(targetDir, beforeImgSnap);
+          const allCaptured = [...capturedVideos, ...capturedImages];
+          const allDiff = [...videoDiffFiles, ...imgDiffFiles];
+          const saved = await this.postProcessAndArchive(
+            allCaptured,
+            allDiff,
+            rawUrl,
+            req,
+            targetDir,
+            settings
           );
+
+          if (code === 0 || saved.length > 0) {
+            this.callbacks.onLog('Media sync complete.', 'success');
+          } else {
+            this.callbacks.onLog(
+              `gallery-dl exited with code ${code} - image sync may have failed. See the log above for why.`,
+              'error'
+            );
+          }
+          this.emitJobDone(req.jobId, code === 0 || saved.length > 0);
+          this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
+        } finally {
+          cookieCtx.cleanup().catch(() => {});
         }
-        this.emitJobDone(req.jobId, code === 0);
-        this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
       });
     });
   }
 
   private enqueueStagedFileBatch(
-    items: Array<{ jobId: string; path: string; name: string; isZip: boolean }>,
+    items: Array<{
+      jobId: string;
+      path: string;
+      name: string;
+      isZip: boolean;
+      conflictAction?: DuplicateAction;
+    }>,
     targetDir: string,
     isAbsolute: boolean,
     settings: AppSettings
@@ -855,7 +1521,13 @@ export class DownloaderService {
   }
 
   private async processOneStagedFile(
-    item: { jobId: string; path: string; name: string; isZip: boolean },
+    item: {
+      jobId: string;
+      path: string;
+      name: string;
+      isZip: boolean;
+      conflictAction?: DuplicateAction;
+    },
     targetDir: string,
     settings: AppSettings
   ): Promise<boolean> {
@@ -883,7 +1555,6 @@ export class DownloaderService {
           'success'
         );
 
-        // Only delete source ZIP after zero-error extraction completion
         if (settings.autoDelZip) {
           try {
             await fsp.unlink(item.path);
@@ -901,6 +1572,7 @@ export class DownloaderService {
 
       const result = await transferFileStreaming(item.path, targetDir, {
         copy: settings.copyFiles,
+        conflictAction: item.conflictAction ?? 'keep',
         signal: ac.signal,
         onProgress: (pct) => this.emitJobProgress(item.jobId, pct),
       });

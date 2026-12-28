@@ -5,6 +5,7 @@ import type {
   AppSettings,
   ClipboardUrlEvent,
   DownloadRequest,
+  DuplicateCheckRequest,
   FilterSettings,
   GlobalBin,
   HotlinkItem,
@@ -99,9 +100,12 @@ const api: WindowApi = {
     ipcRenderer.invoke(IPC.WORKSPACE_CREATE_SUBFOLDER, projectPath, relativeFolder),
   deletePath: (targetPath: string) => ipcRenderer.invoke(IPC.WORKSPACE_DELETE_PATH, targetPath),
   openExplorer: (targetPath: string) => ipcRenderer.invoke(IPC.WORKSPACE_OPEN_EXPLORER, targetPath),
+  revealFile: (filePath: string) => ipcRenderer.invoke(IPC.WORKSPACE_REVEAL_FILE, filePath),
   pathExists: (targetPath: string) => ipcRenderer.invoke(IPC.WORKSPACE_PATH_EXISTS, targetPath),
 
   // Downloads & Bulk Transfers
+  checkDuplicate: (req: DuplicateCheckRequest) =>
+    ipcRenderer.invoke(IPC.DOWNLOAD_CHECK_DUPLICATE, req),
   runDownload: (req: DownloadRequest) => ipcRenderer.invoke(IPC.DOWNLOAD_RUN, req),
   cancelAllDownloads: () => ipcRenderer.invoke(IPC.DOWNLOAD_CANCEL_ALL),
 

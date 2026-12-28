@@ -61,6 +61,7 @@ export const BottomDock: React.FC = () => {
   const [dropHover, setDropHover] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
+  const queueListRef = useRef<HTMLDivElement | null>(null);
   const dropDragDepthRef = useRef(0);
 
   useEffect(() => {
@@ -78,7 +79,7 @@ export const BottomDock: React.FC = () => {
   }, []);
 
   const activeCount = jobs.filter(
-    (j) => j.status === 'running' || j.status === 'queued'
+    (j) => j.status === 'running' || j.status === 'queued' || j.status === 'transcoding'
   ).length;
   const hasStaged = Boolean(linksInput.trim() || stagedFiles.length > 0);
   const totalStagedSize = useMemo(
@@ -91,6 +92,12 @@ export const BottomDock: React.FC = () => {
       logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
     }
   }, [logLines, dockTab, isDockOpen]);
+
+  useEffect(() => {
+    if (dockTab === 'queue' && queueListRef.current) {
+      queueListRef.current.scrollTop = 0;
+    }
+  }, [dockTab, jobs.length, isDockOpen]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -514,7 +521,7 @@ export const BottomDock: React.FC = () => {
             {/* Right: Queue / Output Console */}
             <div className="col-span-5 flex flex-col min-h-0 bg-[#101215]">
               {dockTab === 'queue' ? (
-                <div className="flex-1 min-h-0 flex flex-col">
+                <div key="dock-queue" className="flex-1 min-h-0 flex flex-col">
                   <div className="px-3 py-1.5 border-b border-[#242830]/70 flex items-center justify-between">
                     <span className="text-[11px] text-[#656e7c]">
                       {jobs.length === 0
@@ -532,7 +539,10 @@ export const BottomDock: React.FC = () => {
                     )}
                   </div>
 
-                  <div className="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-1.5">
+                  <div
+                    ref={queueListRef}
+                    className="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-1.5"
+                  >
                     {jobs.length === 0 ? (
                       <div className="h-full flex items-center justify-center text-[12px] text-[#656e7c]">
                         Downloads and local transfers appear here
@@ -565,6 +575,8 @@ export const BottomDock: React.FC = () => {
                                 <Clock size={13} className="text-[#656e7c]" />
                               ) : job.status === 'running' ? (
                                 <Loader2 size={13} className="text-[#aec6cf] animate-spin" />
+                              ) : job.status === 'transcoding' ? (
+                                <Loader2 size={13} className="text-[#e5c07b] animate-spin" />
                               ) : job.status === 'done' ? (
                                 <CheckCircle2 size={13} className="text-[#6ec498]" />
                               ) : (
@@ -583,15 +595,22 @@ export const BottomDock: React.FC = () => {
                                 {Math.round(job.progress)}%
                               </span>
                             )}
+                            {job.status === 'transcoding' && (
+                              <span className="tabular-nums text-[#e5c07b] shrink-0">
+                                Transcoding {Math.round(job.progress)}%
+                              </span>
+                            )}
                             {job.status === 'error' && job.detail && (
                               <span className="text-[#e06c75] truncate">{job.detail}</span>
                             )}
                           </div>
 
-                          {job.status === 'running' && (
+                          {(job.status === 'running' || job.status === 'transcoding') && (
                             <div className="w-full h-1 rounded-full bg-[#22262c] overflow-hidden mt-0.5">
                               <div
-                                className="h-full bg-[#aec6cf] transition-all duration-150"
+                                className={`h-full transition-all duration-150 ${
+                                  job.status === 'transcoding' ? 'bg-[#e5c07b]' : 'bg-[#aec6cf]'
+                                }`}
                                 style={{ width: `${Math.max(4, job.progress)}%` }}
                               />
                             </div>
@@ -602,7 +621,7 @@ export const BottomDock: React.FC = () => {
                   </div>
                 </div>
               ) : (
-                <div className="flex-1 min-h-0 flex flex-col">
+                <div key="dock-output" className="flex-1 min-h-0 flex flex-col">
                   <div className="px-3 py-1.5 border-b border-[#242830]/70 flex items-center justify-between">
                     <span className="text-[11px] text-[#656e7c]">Live console output</span>
                     <button

@@ -2,10 +2,12 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import type { DuplicateAction } from '../../shared/types';
 import { getUniqueFilePath, isSamePath } from './paths';
 
 export interface TransferFileOptions {
   copy: boolean;
+  conflictAction?: DuplicateAction;
   onProgress?: (percent: number) => void;
   signal?: AbortSignal;
 }
@@ -26,12 +28,45 @@ export function shouldExtractZip(
   return Boolean(isZipHint) || filePath.toLowerCase().endsWith('.zip');
 }
 
+/**
+ * Checks whether transferring a local file into targetDir collides with an existing file.
+ * Returns the existing file path if a collision exists, or null otherwise.
+ */
+export async function findLocalTransferConflict(
+  sourcePath: string,
+  targetDir: string,
+  options: { copy: boolean; skipZipExtraction: boolean; isZipHint?: boolean }
+): Promise<string | null> {
+  if (!sourcePath || !targetDir) return null;
+  // ZIPs that will be extracted are not a single-file overwrite collision
+  if (shouldExtractZip(sourcePath, options.skipZipExtraction, options.isZipHint)) {
+    return null;
+  }
+  // Moving a file into its own folder is handled as an already-there skip, not a duplicate
+  if (!options.copy && isSamePath(path.dirname(sourcePath), targetDir)) {
+    return null;
+  }
+
+  const candidate = path.join(targetDir, path.basename(sourcePath));
+  if (isSamePath(sourcePath, candidate)) {
+    return null;
+  }
+
+  try {
+    const st = await fsp.stat(candidate);
+    if (st.isFile()) return path.resolve(candidate);
+  } catch {
+    // does not exist
+  }
+  return null;
+}
+
 export async function transferFileStreaming(
   sourcePath: string,
   targetDir: string,
   options: TransferFileOptions
 ): Promise<TransferFileResult> {
-  const { copy, onProgress, signal } = options;
+  const { copy, conflictAction = 'keep', onProgress, signal } = options;
 
   if (signal?.aborted) {
     throw new Error('Transfer cancelled.');
@@ -51,7 +86,16 @@ export async function transferFileStreaming(
   }
 
   await fsp.mkdir(targetDir, { recursive: true });
-  const destPath = await getUniqueFilePath(targetDir, path.basename(sourcePath));
+
+  const directDest = path.join(targetDir, path.basename(sourcePath));
+  const destPath =
+    conflictAction === 'overwrite' && !isSamePath(sourcePath, directDest)
+      ? directDest
+      : await getUniqueFilePath(targetDir, path.basename(sourcePath));
+
+  if (conflictAction === 'overwrite' && !isSamePath(sourcePath, destPath) && fs.existsSync(destPath)) {
+    await fsp.unlink(destPath);
+  }
 
   // Same-volume move fast path (instant rename)
   if (!copy) {

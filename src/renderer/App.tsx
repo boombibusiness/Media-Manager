@@ -6,6 +6,7 @@ import { ImageLightbox } from './components/common/ImageLightbox';
 import { ToastHost } from './components/common/ToastHost';
 import { ClipboardBanner } from './components/common/ClipboardBanner';
 import { UpdateModal } from './components/common/UpdateModal';
+import { DuplicateModal } from './components/common/DuplicateModal';
 import { Sidebar } from './components/layout/Sidebar';
 import { BottomDock } from './components/layout/BottomDock';
 import { WorkspaceSetup } from './components/projects/WorkspaceSetup';
@@ -135,6 +136,7 @@ export const App: React.FC = () => {
       <SettingsModal />
       <ProjectNotesModal />
       <UpdateModal />
+      <DuplicateModal />
     </div>
   );
 };

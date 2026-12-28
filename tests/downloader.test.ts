@@ -6,8 +6,14 @@ import { DEFAULT_SETTINGS } from '../src/shared/constants';
 import {
   buildVideoDownloadArgs,
   classifyAndCleanUrl,
+  detectNewOrUpdatedFiles,
   extractRedditImagesFromDumps,
+  isTikTokPhotoUrl,
+  isTikTokShortlink,
+  isTikTokSlideshowFallbackStderr,
   resolveBrowserArg,
+  resolveTikTokRedirectUrl,
+  snapshotDirFiles,
   unwrapRedditMediaUrl,
 } from '../src/main/services/downloader';
 
@@ -121,5 +127,61 @@ describe('downloader helpers', () => {
     expect(items[0].primary).toBe('https://i.redd.it/second.jpg');
     expect(items[1].primary).toBe('https://i.redd.it/first.png');
     expect(items[1].backup).toBe('https://preview.redd.it/first.png?a=1&b=2');
+  });
+
+  it('detects TikTok shortlinks, /photo/ slideshow URLs, redirects, and fallback stderr', async () => {
+    expect(isTikTokShortlink('https://vm.tiktok.com/ZM8abcdef/')).toBe(true);
+    expect(isTikTokShortlink('https://vt.tiktok.com/ZS8xyz123/')).toBe(true);
+    expect(isTikTokShortlink('https://www.tiktok.com/t/ZP8abc123/')).toBe(true);
+    expect(isTikTokShortlink('https://www.tiktok.com/@artist/video/123456')).toBe(false);
+
+    expect(isTikTokPhotoUrl('https://www.tiktok.com/@artist/photo/73999111222333')).toBe(true);
+    expect(isTikTokPhotoUrl('https://www.tiktok.com/@artist/video/73999111222333')).toBe(false);
+
+    expect(isTikTokSlideshowFallbackStderr('ERROR: [TikTok] No video formats found!')).toBe(true);
+    expect(isTikTokSlideshowFallbackStderr('ERROR: HTTP Error 403')).toBe(false);
+
+    // Mocked redirect chain vm.tiktok.com -> tiktok.com/@user/photo/999?is_from_webapp=1
+    let calls = 0;
+    const fakeFetch = (async () => {
+      calls++;
+      if (calls === 1) {
+        return {
+          status: 301,
+          headers: new Headers({
+            location: 'https://www.tiktok.com/@artist/photo/73999111222333?is_from_webapp=1',
+          }),
+        } as Response;
+      }
+      return {
+        status: 200,
+        headers: new Headers(),
+      } as Response;
+    }) as typeof fetch;
+
+    const resolved = await resolveTikTokRedirectUrl('https://vm.tiktok.com/ZM8abc/', fakeFetch);
+    expect(resolved).toBe('https://www.tiktok.com/@artist/photo/73999111222333');
+    expect(isTikTokPhotoUrl(resolved)).toBe(true);
+
+    // Parses image_index BEFORE stripping query params on TikTok photo URLs
+    const ttSlide = classifyAndCleanUrl(
+      'https://www.tiktok.com/@user/photo/7582157716227886358?image_index=2&is_from_webapp=1'
+    );
+    expect(ttSlide.platform).toBe('tiktok');
+    expect(ttSlide.cleanUrl).toBe('https://www.tiktok.com/@user/photo/7582157716227886358');
+    expect(ttSlide.index).toBe('2');
+  });
+
+  it('detects newly written Unicode/Korean video files via directory diff fallback', async () => {
+    const dir = await makeTempDir();
+    await fsp.writeFile(path.join(dir, 'existing.mp4'), 'old');
+    const before = await snapshotDirFiles(dir);
+
+    const koreanVideo = path.join(dir, '뉴진스_4K_무대_abc123.mp4');
+    await fsp.writeFile(koreanVideo, 'new-video-bytes');
+    await fsp.writeFile(path.join(dir, 'ignored.mp4.part'), 'partial');
+
+    const detected = await detectNewOrUpdatedFiles(dir, before);
+    expect(detected).toEqual([koreanVideo]);
   });
 });

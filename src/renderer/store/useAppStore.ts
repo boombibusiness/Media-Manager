@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import type {
   AppSettings,
   ClipboardUrlEvent,
+  DuplicateAction,
+  DuplicateMatch,
   FilterSettings,
   GlobalBin,
   HotlinkItem,
@@ -41,10 +43,24 @@ export interface ActivityJob {
   label: string;
   targetName: string;
   kind: 'url' | 'file' | 'zip';
-  status: 'queued' | 'running' | 'done' | 'error';
+  status: 'queued' | 'running' | 'transcoding' | 'done' | 'error';
   progress: number;
   detail?: string;
   startedAt: number;
+}
+
+export interface PendingDuplicateState {
+  kind: 'url' | 'local-file';
+  match: DuplicateMatch;
+  targetSubfolder: string;
+  isAbsolute: boolean;
+  activeProjectFolder: string;
+  url: string;
+  customName: string;
+  // For local-file / bulk transfer conflict resolution
+  currentFile?: StagedFileItem;
+  remainingConflicts?: Array<{ file: StagedFileItem; match: DuplicateMatch }>;
+  resolvedFiles?: Array<{ file: StagedFileItem; conflictAction: DuplicateAction }>;
 }
 
 export interface ToastItem {
@@ -83,6 +99,7 @@ interface AppState {
   customNameInput: string;
   stagedFiles: StagedFileItem[];
   clipboardCandidate: ClipboardUrlEvent | null;
+  pendingDuplicate: PendingDuplicateState | null;
   logLines: LogMessageEvent[];
   jobs: ActivityJob[];
   progress: number;
@@ -169,6 +186,7 @@ interface AppState {
 
   // Downloads
   runDownload: (targetSubfolder: string, isAbsolute?: boolean) => Promise<void>;
+  resolveDuplicate: (action: 'skip' | DuplicateAction) => Promise<void>;
 }
 
 let progressResetTimer: number | null = null;
@@ -201,6 +219,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   customNameInput: '',
   stagedFiles: [],
   clipboardCandidate: null,
+  pendingDuplicate: null,
   logLines: [
     {
       id: 'init',
@@ -304,10 +323,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         const idx = state.jobs.findIndex((j) => j.id === jobId);
         if (idx !== -1) {
           nextJobs = [...state.jobs];
+          const prevStatus = nextJobs[idx].status;
           nextJobs[idx] = {
             ...nextJobs[idx],
             progress: clamped,
-            status: clamped >= 100 ? 'done' : 'running',
+            status:
+              clamped >= 100
+                ? 'done'
+                : prevStatus === 'transcoding'
+                  ? 'transcoding'
+                  : 'running',
           };
         }
       }
@@ -371,7 +396,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   clearCompletedJobs: () =>
     set((s) => ({
-      jobs: s.jobs.filter((j) => j.status === 'running' || j.status === 'queued'),
+      jobs: s.jobs.filter(
+        (j) => j.status === 'running' || j.status === 'queued' || j.status === 'transcoding'
+      ),
     })),
 
   cancelAllDownloads: async () => {
@@ -379,7 +406,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({
       progress: 0,
       jobs: s.jobs.map((j) =>
-        j.status === 'running' || j.status === 'queued'
+        j.status === 'running' || j.status === 'queued' || j.status === 'transcoding'
           ? { ...j, status: 'error', detail: 'Cancelled' }
           : j
       ),
@@ -772,12 +799,232 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // Multi-file bulk local / ZIP transfer queue
     if (stagedFiles.length > 0) {
+      const activeProjectFolder = state.activeProject?.path ?? '';
+
+      const dispatchLocalBatch = async (
+        filesToSend: Array<{ file: StagedFileItem; conflictAction: DuplicateAction }>
+      ) => {
+        if (filesToSend.length === 0) {
+          set({ stagedFiles: [] });
+          return;
+        }
+        const now = Date.now();
+        const batch = filesToSend.map(({ file, conflictAction }, idx) => ({
+          jobId: `job_${now.toString(36)}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+          path: file.path,
+          name: file.name,
+          isZip: file.isZip,
+          conflictAction,
+        }));
+
+        const newJobs: ActivityJob[] = batch.map((b) => ({
+          id: b.jobId,
+          label: b.name,
+          targetName,
+          kind: b.isZip ? 'zip' : 'file',
+          status: 'queued',
+          progress: 0,
+          startedAt: now,
+        }));
+
+        set((s) => ({
+          linksInput: '',
+          customNameInput: '',
+          stagedFiles: [],
+          isDockOpen: true,
+          dockTab: 'queue',
+          jobs: [...newJobs, ...s.jobs].slice(0, 50),
+        }));
+
+        await window.api.runDownload({
+          targetSubfolder,
+          isAbsolute,
+          activeProjectFolder,
+          url: '',
+          customName: '',
+          stagedFiles: batch,
+        });
+      };
+
+      if (state.settings.duplicateMode === 'off') {
+        await dispatchLocalBatch(
+          stagedFiles.map((file) => ({ file, conflictAction: 'keep' as DuplicateAction }))
+        );
+        return;
+      }
+
+      const ready: Array<{ file: StagedFileItem; conflictAction: DuplicateAction }> = [];
+      const conflicts: Array<{ file: StagedFileItem; match: DuplicateMatch }> = [];
+
+      for (const file of stagedFiles) {
+        const dup = await window.api.checkDuplicate({
+          url: '',
+          customName: '',
+          targetSubfolder,
+          isAbsolute,
+          activeProjectFolder,
+          localFile: { path: file.path, name: file.name, isZip: file.isZip },
+        });
+        if (dup.isDuplicate && dup.match) {
+          conflicts.push({ file, match: dup.match });
+        } else {
+          ready.push({ file, conflictAction: 'keep' });
+        }
+      }
+
+      if (conflicts.length === 0) {
+        await dispatchLocalBatch(ready);
+        return;
+      }
+
+      if (state.settings.duplicateMode === 'autoskip') {
+        for (const c of conflicts) {
+          state.pushLog(`Skipped duplicate local file: ${c.file.name}`, 'warn');
+        }
+        state.pushToast(
+          conflicts.length === 1
+            ? `Skipped duplicate (${conflicts[0].file.name})`
+            : `Skipped ${conflicts.length} duplicate files`,
+          'warn'
+        );
+        await dispatchLocalBatch(ready);
+        return;
+      }
+
+      // Ask before transferring for the first conflict (and chain any remaining)
+      const [first, ...rest] = conflicts;
+      set({
+        pendingDuplicate: {
+          kind: 'local-file',
+          match: first.match,
+          targetSubfolder,
+          isAbsolute,
+          activeProjectFolder,
+          url: '',
+          customName: '',
+          currentFile: first.file,
+          remainingConflicts: rest,
+          resolvedFiles: ready,
+        },
+      });
+      return;
+    }
+
+    // URL Download — check universal duplicate detector first
+    const activeProjectFolder = state.activeProject?.path ?? '';
+    const customName = state.customNameInput.trim();
+
+    if (state.settings.duplicateMode !== 'off') {
+      const dupCheck = await window.api.checkDuplicate({
+        url,
+        customName,
+        targetSubfolder,
+        isAbsolute,
+        activeProjectFolder,
+      });
+
+      if (dupCheck.isDuplicate && dupCheck.match) {
+        if (state.settings.duplicateMode === 'autoskip') {
+          state.pushLog(`Skipped duplicate: ${dupCheck.match.fileName}`, 'warn');
+          state.pushToast(`Skipped duplicate (${dupCheck.match.fileName})`, 'warn');
+          set({ linksInput: '', customNameInput: '' });
+          return;
+        }
+        set({
+          pendingDuplicate: {
+            kind: 'url',
+            match: dupCheck.match,
+            targetSubfolder,
+            isAbsolute,
+            activeProjectFolder,
+            url,
+            customName,
+          },
+        });
+        return;
+      }
+    }
+
+    const jobId = `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const job: ActivityJob = {
+      id: jobId,
+      label: customName || url,
+      targetName,
+      kind: 'url',
+      status: 'running',
+      progress: 0,
+      startedAt: Date.now(),
+    };
+
+    set((s) => ({
+      linksInput: '',
+      customNameInput: '',
+      isDockOpen: true,
+      dockTab: s.settings.autoOutput ? 'output' : 'queue',
+      jobs: [job, ...s.jobs].slice(0, 50),
+    }));
+
+    const res = await window.api.runDownload({
+      jobId,
+      targetSubfolder,
+      isAbsolute,
+      activeProjectFolder,
+      url,
+      customName,
+    });
+    if (!res.ok) {
+      set((s) => ({
+        jobs: s.jobs.map((j) =>
+          j.id === jobId ? { ...j, status: 'error', detail: res.error } : j
+        ),
+      }));
+    }
+  },
+
+  resolveDuplicate: async (action) => {
+    const pending = get().pendingDuplicate;
+    set({ pendingDuplicate: null });
+    if (!pending) return;
+
+    if (pending.kind === 'local-file') {
+      const nextResolved = [...(pending.resolvedFiles ?? [])];
+      if (action === 'skip') {
+        get().pushLog(`Skipped duplicate local file: ${pending.match.fileName}`, 'warn');
+      } else if (pending.currentFile) {
+        nextResolved.push({ file: pending.currentFile, conflictAction: action });
+      }
+
+      const rest = pending.remainingConflicts ?? [];
+      if (rest.length > 0) {
+        const [nextConflict, ...tail] = rest;
+        set({
+          pendingDuplicate: {
+            ...pending,
+            match: nextConflict.match,
+            currentFile: nextConflict.file,
+            remainingConflicts: tail,
+            resolvedFiles: nextResolved,
+          },
+        });
+        return;
+      }
+
+      if (nextResolved.length === 0) {
+        set({ stagedFiles: [] });
+        return;
+      }
+
+      const targetName = pending.isAbsolute
+        ? pending.targetSubfolder.split(/[\\/]/).filter(Boolean).pop() || pending.targetSubfolder
+        : pending.targetSubfolder;
+
       const now = Date.now();
-      const batch = stagedFiles.map((file, idx) => ({
+      const batch = nextResolved.map(({ file, conflictAction }, idx) => ({
         jobId: `job_${now.toString(36)}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
         path: file.path,
         name: file.name,
         isZip: file.isZip,
+        conflictAction,
       }));
 
       const newJobs: ActivityJob[] = batch.map((b) => ({
@@ -800,9 +1047,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }));
 
       await window.api.runDownload({
-        targetSubfolder,
-        isAbsolute,
-        activeProjectFolder: state.activeProject?.path ?? '',
+        targetSubfolder: pending.targetSubfolder,
+        isAbsolute: pending.isAbsolute,
+        activeProjectFolder: pending.activeProjectFolder,
         url: '',
         customName: '',
         stagedFiles: batch,
@@ -810,11 +1057,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
-    // URL Download
+    if (action === 'skip') {
+      get().pushLog(`Skipped duplicate: ${pending.match.fileName}`, 'warn');
+      return;
+    }
+
+    const targetName = pending.isAbsolute
+      ? pending.targetSubfolder.split(/[\\/]/).filter(Boolean).pop() || pending.targetSubfolder
+      : pending.targetSubfolder;
+
     const jobId = `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const job: ActivityJob = {
       id: jobId,
-      label: state.customNameInput.trim() || url,
+      label: pending.customName || pending.url,
       targetName,
       kind: 'url',
       status: 'running',
@@ -832,11 +1087,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const res = await window.api.runDownload({
       jobId,
-      targetSubfolder,
-      isAbsolute,
-      activeProjectFolder: state.activeProject?.path ?? '',
-      url,
-      customName: state.customNameInput.trim(),
+      targetSubfolder: pending.targetSubfolder,
+      isAbsolute: pending.isAbsolute,
+      activeProjectFolder: pending.activeProjectFolder,
+      url: pending.url,
+      customName: pending.customName,
+      duplicateAction: action,
+      overwriteFilePath: action === 'overwrite' ? pending.match.filePath : undefined,
     });
     if (!res.ok) {
       set((s) => ({

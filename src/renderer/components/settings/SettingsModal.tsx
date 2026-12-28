@@ -20,8 +20,13 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AETranscodeCodec,
+  AETranscodeOriginalMode,
+  AETranscodeScope,
   BrowserOption,
   ClipboardListenerMode,
+  DuplicateMode,
+  DuplicateScope,
   ProjectTemplate,
   VideoQualityOption,
 } from '../../../shared/types';
@@ -353,59 +358,248 @@ export const SettingsModal: React.FC = () => {
                 )}
 
                 {section === 'downloads' && (
-                  <>
-                    <div className="py-3.5 flex flex-col gap-2">
-                      <label className="text-[13px] font-medium text-[#eceef2]">
-                        Video quality preset
-                      </label>
-                      <p className="text-[11.5px] text-[#656e7c] m-0">
-                        Applies to video downloads when Audio only is unchecked.
-                      </p>
-                      <select
-                        className="mm-select w-full py-2 mt-1"
-                        value={settings.videoQuality}
-                        onChange={(e) =>
-                          updateSettings({ videoQuality: e.target.value as VideoQualityOption })
-                        }
-                      >
-                        <option value="best">Best available — H.264 preferred (default)</option>
-                        <option value="highest">Highest quality (any codec)</option>
-                        <option value="4k">4K (2160p)</option>
-                        <option value="2k">2K (1440p)</option>
-                        <option value="1080p">1080p</option>
-                        <option value="720p">720p</option>
-                        <option value="480p">480p</option>
-                        <option value="360p">360p</option>
-                        <option value="240p">240p</option>
-                        <option value="144p">144p</option>
-                        <option value="worst">Worst quality</option>
-                      </select>
+                  <div className="py-2 flex flex-col gap-5 !border-t-0">
+                    {/* Subcategory 1: Quality & format */}
+                    <div>
+                      <div className="text-[11.5px] font-semibold text-[#aec6cf] mb-1">
+                        Quality &amp; format
+                      </div>
+                      <div className="divide-y divide-[#242830]/80">
+                        <div className="py-3 flex flex-col gap-2">
+                          <label className="text-[13px] font-medium text-[#eceef2]">
+                            Video quality preset
+                          </label>
+                          <p className="text-[11.5px] text-[#656e7c] m-0">
+                            Applies to video downloads when Audio only is unchecked.
+                          </p>
+                          <select
+                            className="mm-select w-full py-2 mt-1"
+                            value={settings.videoQuality}
+                            onChange={(e) =>
+                              updateSettings({ videoQuality: e.target.value as VideoQualityOption })
+                            }
+                          >
+                            <option value="best">Best available — H.264 preferred (default)</option>
+                            <option value="highest">Highest quality (any codec)</option>
+                            <option value="4k">4K (2160p)</option>
+                            <option value="2k">2K (1440p)</option>
+                            <option value="1080p">1080p</option>
+                            <option value="720p">720p</option>
+                            <option value="480p">480p</option>
+                            <option value="360p">360p</option>
+                            <option value="240p">240p</option>
+                            <option value="144p">144p</option>
+                            <option value="worst">Worst quality</option>
+                          </select>
+                        </div>
+
+                        <SettingToggleRow
+                          label="Audio only (MP3, best quality)"
+                          description="Extract audio stream as MP3 instead of downloading video. Mirrors the MP3 toggle in the bottom dock."
+                          checked={settings.audioOnly}
+                          onChange={(checked) =>
+                            updateSettings({
+                              audioOnly: checked,
+                              videoOnly: checked ? false : settings.videoOnly,
+                            })
+                          }
+                        />
+
+                        <SettingToggleRow
+                          label="Video only (no audio)"
+                          description="Download video stream without an audio track."
+                          checked={settings.videoOnly}
+                          onChange={(checked) =>
+                            updateSettings({
+                              videoOnly: checked,
+                              audioOnly: checked ? false : settings.audioOnly,
+                            })
+                          }
+                        />
+
+                        <SettingToggleRow
+                          label="Also download TikTok slideshow audio (MP3)"
+                          description="When saving TikTok photo slideshows via gallery-dl, also extract the accompanying background track as MP3."
+                          checked={settings.tiktokSlideshowAudio}
+                          onChange={(checked) =>
+                            updateSettings({ tiktokSlideshowAudio: checked })
+                          }
+                        />
+                      </div>
                     </div>
 
-                    <SettingToggleRow
-                      label="Audio only (MP3, best quality)"
-                      description="Extract audio stream as MP3 instead of downloading video. Mirrors the MP3 toggle in the bottom dock."
-                      checked={settings.audioOnly}
-                      onChange={(checked) =>
-                        updateSettings({
-                          audioOnly: checked,
-                          videoOnly: checked ? false : settings.videoOnly,
-                        })
-                      }
-                    />
+                    {/* Subcategory 2: Duplicate detection */}
+                    <div className="pt-4 border-t border-[#242830]">
+                      <div className="text-[11.5px] font-semibold text-[#aec6cf] mb-1">
+                        Duplicate detection
+                      </div>
+                      <div className="divide-y divide-[#242830]/80">
+                        <div className="py-3 flex items-center justify-between gap-4">
+                          <div>
+                            <div className="text-[13px] font-medium text-[#eceef2]">
+                              When a duplicate is detected
+                            </div>
+                            <div className="text-[11.5px] text-[#656e7c] mt-0.5">
+                              Checks both the download archive and existing files in the target
+                              folder before downloading.
+                            </div>
+                          </div>
+                          <select
+                            className="mm-select w-[190px] shrink-0"
+                            value={settings.duplicateMode}
+                            onChange={(e) =>
+                              updateSettings({ duplicateMode: e.target.value as DuplicateMode })
+                            }
+                          >
+                            <option value="off">Off</option>
+                            <option value="ask">Ask before downloading</option>
+                            <option value="autoskip">Auto-skip</option>
+                          </select>
+                        </div>
 
-                    <SettingToggleRow
-                      label="Video only (no audio)"
-                      description="Download video stream without an audio track."
-                      checked={settings.videoOnly}
-                      onChange={(checked) =>
-                        updateSettings({
-                          videoOnly: checked,
-                          audioOnly: checked ? false : settings.audioOnly,
-                        })
-                      }
-                    />
-                  </>
+                        <div
+                          className={`py-3 flex items-center justify-between gap-4 ${
+                            settings.duplicateMode === 'off' ? 'opacity-45' : ''
+                          }`}
+                        >
+                          <div>
+                            <div className="text-[13px] font-medium text-[#eceef2]">
+                              Duplicate check scope
+                            </div>
+                            <div className="text-[11.5px] text-[#656e7c] mt-0.5">
+                              Choose whether to detect duplicates per folder, per project, or across
+                              all downloads.
+                            </div>
+                          </div>
+                          <select
+                            className="mm-select w-[190px] shrink-0"
+                            disabled={settings.duplicateMode === 'off'}
+                            value={settings.duplicateScope}
+                            onChange={(e) =>
+                              updateSettings({ duplicateScope: e.target.value as DuplicateScope })
+                            }
+                          >
+                            <option value="folder">Current folder</option>
+                            <option value="project">Current project</option>
+                            <option value="global">Global</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Subcategory 3: After Effects compatibility */}
+                    <div className="pt-4 border-t border-[#242830]">
+                      <div className="text-[11.5px] font-semibold text-[#aec6cf] mb-1">
+                        After Effects compatibility
+                      </div>
+                      <div className="divide-y divide-[#242830]/80">
+                        <SettingToggleRow
+                          label="Auto-convert AV1 / VP9 downloads"
+                          description="Inspect downloaded videos with ffprobe and automatically transcode AV1 or VP9 streams with ffmpeg."
+                          checked={settings.aeTranscodeEnabled}
+                          onChange={(checked) => updateSettings({ aeTranscodeEnabled: checked })}
+                        />
+
+                        <div
+                          className={`py-3 flex items-center justify-between gap-4 ${
+                            !settings.aeTranscodeEnabled ? 'opacity-45' : ''
+                          }`}
+                        >
+                          <div>
+                            <div className="text-[13px] font-medium text-[#eceef2]">
+                              Resolution threshold
+                            </div>
+                            <div className="text-[11.5px] text-[#656e7c] mt-0.5">
+                              Only convert AV1/VP9 downloads meeting this resolution threshold.
+                            </div>
+                          </div>
+                          <select
+                            className="mm-select w-[195px] shrink-0"
+                            disabled={!settings.aeTranscodeEnabled}
+                            value={settings.aeTranscodeScope}
+                            onChange={(e) =>
+                              updateSettings({
+                                aeTranscodeScope: e.target.value as AETranscodeScope,
+                              })
+                            }
+                          >
+                            <option value="4k">Only 4K (2160p+)</option>
+                            <option value="2k_4k">2K &amp; 4K (&gt;1080p)</option>
+                            <option value="all">All resolutions</option>
+                          </select>
+                        </div>
+
+                        <div
+                          className={`py-3 flex items-center justify-between gap-4 ${
+                            !settings.aeTranscodeEnabled ? 'opacity-45' : ''
+                          }`}
+                        >
+                          <div>
+                            <div className="text-[13px] font-medium text-[#eceef2]">
+                              Target format preset
+                            </div>
+                            <div className="text-[11.5px] text-[#656e7c] mt-0.5">
+                              {settings.aeTranscodeCodec === 'prores_422_lt'
+                                ? 'ProRes 422 LT (.mov) scrubs smoothly in AE but creates significantly larger files.'
+                                : 'H.264 High (.mp4, CRF 16) balances compact size with universal AE compatibility.'}
+                            </div>
+                          </div>
+                          <select
+                            className="mm-select w-[195px] shrink-0"
+                            disabled={!settings.aeTranscodeEnabled}
+                            value={settings.aeTranscodeCodec}
+                            onChange={(e) =>
+                              updateSettings({
+                                aeTranscodeCodec: e.target.value as AETranscodeCodec,
+                              })
+                            }
+                          >
+                            <option value="h264_high">H.264 High (.mp4)</option>
+                            <option value="prores_422_lt">ProRes 422 LT (.mov)</option>
+                          </select>
+                        </div>
+
+                        {settings.aeTranscodeCodec === 'h264_high' && (
+                          <SettingToggleRow
+                            label="Use NVIDIA NVENC (faster)"
+                            description="Hardware-accelerate H.264 transcoding on NVIDIA GPUs; automatically falls back to libx264 if unavailable."
+                            checked={settings.aeTranscodeNvenc}
+                            disabled={!settings.aeTranscodeEnabled}
+                            onChange={(checked) => updateSettings({ aeTranscodeNvenc: checked })}
+                          />
+                        )}
+
+                        <div
+                          className={`py-3 flex items-center justify-between gap-4 ${
+                            !settings.aeTranscodeEnabled ? 'opacity-45' : ''
+                          }`}
+                        >
+                          <div>
+                            <div className="text-[13px] font-medium text-[#eceef2]">
+                              Original file handling
+                            </div>
+                            <div className="text-[11.5px] text-[#656e7c] mt-0.5">
+                              Choose whether to replace the original after verified transcoding or
+                              keep both files.
+                            </div>
+                          </div>
+                          <select
+                            className="mm-select w-[195px] shrink-0"
+                            disabled={!settings.aeTranscodeEnabled}
+                            value={settings.aeTranscodeOriginal}
+                            onChange={(e) =>
+                              updateSettings({
+                                aeTranscodeOriginal: e.target.value as AETranscodeOriginalMode,
+                              })
+                            }
+                          >
+                            <option value="replace">Replace original</option>
+                            <option value="keep">Keep both</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 )}
 
                 {section === 'auth' && (

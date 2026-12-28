@@ -2,7 +2,11 @@ import { describe, expect, it, afterEach } from 'vitest';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { shouldExtractZip, transferFileStreaming } from '../src/main/services/transfer';
+import {
+  findLocalTransferConflict,
+  shouldExtractZip,
+  transferFileStreaming,
+} from '../src/main/services/transfer';
 
 const tempDirs: string[] = [];
 
@@ -93,5 +97,44 @@ describe('streaming file transfer service', () => {
     expect(path.basename(copied.destPath)).toBe('assets.zip');
     expect(await fsp.readFile(copied.destPath, 'utf8')).toBe('raw-zip-payload');
     expect(await fsp.readFile(zipFile, 'utf8')).toBe('raw-zip-payload');
+  });
+
+  it('detects local file transfer conflicts and supports overwrite mode cleanly', async () => {
+    const root = await makeTempDir();
+    const srcDir = path.join(root, 'src');
+    const destDir = path.join(root, 'dest');
+    await fsp.mkdir(srcDir, { recursive: true });
+    await fsp.mkdir(destDir, { recursive: true });
+
+    const srcFile = path.join(srcDir, 'clip.mp4');
+    const existingDest = path.join(destDir, 'clip.mp4');
+    await fsp.writeFile(srcFile, 'new-version');
+    await fsp.writeFile(existingDest, 'old-version');
+
+    const conflict = await findLocalTransferConflict(srcFile, destDir, {
+      copy: true,
+      skipZipExtraction: false,
+    });
+    expect(conflict).toBe(path.resolve(existingDest));
+
+    // ZIPs that will be extracted are not flagged as single-file conflicts unless skipZipExtraction is on
+    const srcZip = path.join(srcDir, 'pack.zip');
+    const existingZip = path.join(destDir, 'pack.zip');
+    await fsp.writeFile(srcZip, 'z1');
+    await fsp.writeFile(existingZip, 'z2');
+    expect(
+      await findLocalTransferConflict(srcZip, destDir, { copy: true, skipZipExtraction: false })
+    ).toBeNull();
+    expect(
+      await findLocalTransferConflict(srcZip, destDir, { copy: true, skipZipExtraction: true })
+    ).toBe(path.resolve(existingZip));
+
+    // Overwrite mode replaces the destination file cleanly
+    const overwritten = await transferFileStreaming(srcFile, destDir, {
+      copy: true,
+      conflictAction: 'overwrite',
+    });
+    expect(overwritten.destPath).toBe(existingDest);
+    expect(await fsp.readFile(existingDest, 'utf8')).toBe('new-version');
   });
 });

@@ -324,6 +324,24 @@ export function registerWorkspaceIpc(ctx: MainContext): void {
     }
   );
 
+  ipcMain.handle(
+    IPC.WORKSPACE_REVEAL_FILE,
+    async (_event, filePath: string): Promise<ActionResult> => {
+      if (!filePath) return { ok: false, error: 'Missing file path.' };
+      const resolved = path.resolve(filePath);
+      if (fs.existsSync(resolved)) {
+        shell.showItemInFolder(resolved);
+        return { ok: true };
+      }
+      const parent = path.dirname(resolved);
+      if (fs.existsSync(parent)) {
+        await shell.openPath(parent);
+        return { ok: true };
+      }
+      return { ok: false, error: 'File no longer exists on disk.' };
+    }
+  );
+
   ipcMain.handle(IPC.WORKSPACE_PATH_EXISTS, async (_event, targetPath: string): Promise<boolean> =>
     Boolean(targetPath && fs.existsSync(targetPath))
   );

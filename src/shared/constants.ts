@@ -18,6 +18,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   logCardSize: 220,
   clipboardListener: false,
   clipboardMode: 'notify',
+  duplicateMode: 'ask',
+  duplicateScope: 'project',
+  tiktokSlideshowAudio: false,
+  aeTranscodeEnabled: false,
+  aeTranscodeScope: '4k',
+  aeTranscodeCodec: 'h264_high',
+  aeTranscodeNvenc: false,
+  aeTranscodeOriginal: 'replace',
 };
 
 export const DEFAULT_FILTERS: FilterSettings = {

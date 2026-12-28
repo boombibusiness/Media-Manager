@@ -10,11 +10,13 @@ import type { FileWatcherManager, SyncLimits } from '../services/watcher';
 import type { DownloaderService } from '../services/downloader';
 import type { ProcessRegistry } from '../services/process-registry';
 import type { ClipboardWatcher } from '../services/clipboard';
+import type { DownloadArchiveStore } from '../services/duplicates';
 
 export interface MainContext {
   appVersion: string;
   getMainWindow: () => BrowserWindow | null;
   store: AppStore;
+  archive: DownloadArchiveStore;
   watchers: FileWatcherManager;
   downloader: DownloaderService;
   registry: ProcessRegistry;

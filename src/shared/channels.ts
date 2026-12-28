@@ -40,9 +40,11 @@ export const IPC = {
   WORKSPACE_CREATE_SUBFOLDER: 'workspace:create-subfolder',
   WORKSPACE_DELETE_PATH: 'workspace:delete-path',
   WORKSPACE_OPEN_EXPLORER: 'workspace:open-explorer',
+  WORKSPACE_REVEAL_FILE: 'workspace:reveal-file',
   WORKSPACE_PATH_EXISTS: 'workspace:path-exists',
 
   // Downloader & Bulk Local/ZIP Transfer
+  DOWNLOAD_CHECK_DUPLICATE: 'download:check-duplicate',
   DOWNLOAD_RUN: 'download:run',
   DOWNLOAD_CANCEL_ALL: 'download:cancel-all',
 
