@@ -243,6 +243,12 @@ export const SettingsModal: React.FC = () => {
                           checked={settings.autoOutput}
                           onChange={(checked) => updateSettings({ autoOutput: checked })}
                         />
+                        <SettingToggleRow
+                          label="Show Remove BG tab"
+                          description="Display the optional local image background removal tab in the sidebar."
+                          checked={settings.showRemoveBgTab}
+                          onChange={(checked) => updateSettings({ showRemoveBgTab: checked })}
+                        />
                       </div>
                     </div>
 
@@ -489,8 +495,18 @@ export const SettingsModal: React.FC = () => {
 
                     {/* Subcategory 3: After Effects compatibility */}
                     <div className="pt-4 border-t border-[#242830]">
-                      <div className="text-[11.5px] font-semibold text-[#aec6cf] mb-1">
-                        After Effects compatibility
+                      <div className="flex items-center gap-1.5 mb-1">
+                        <span className="text-[11.5px] font-semibold text-[#aec6cf]">
+                          After Effects compatibility
+                        </span>
+                        <button
+                          type="button"
+                          className="mm-icon-btn w-5 h-5"
+                          onClick={() => setHelpModal('aeCompat')}
+                          title="About transcode speed & ProRes playback"
+                        >
+                          <HelpCircle size={13} />
+                        </button>
                       </div>
                       <div className="divide-y divide-[#242830]/80">
                         <SettingToggleRow
@@ -1054,6 +1070,25 @@ export const SettingsModal: React.FC = () => {
             Large bins pause automatic filesystem watching to avoid lag or hitting Windows handle
             limits. You can always refresh them manually with the refresh icon, or adjust the file
             count and MB thresholds under <strong>Settings → General</strong>.
+          </p>
+        </InfoDialog>
+      )}
+
+      {helpModal === 'aeCompat' && (
+        <InfoDialog title="After Effects compatibility notes" onClose={() => setHelpModal(null)}>
+          <p className="mt-0">
+            <strong className="text-[#e5c07b]">Transcode time &amp; CPU usage:</strong> Converting
+            4K 60fps AV1 or VP9 footage is compute-heavy — sustained 80–100% CPU usage and several
+            minutes per clip are completely normal depending on your hardware. H.264 High can
+            offload encoding to an NVIDIA GPU via NVENC, while ProRes 422 LT is always CPU-encoded
+            on Windows.
+          </p>
+          <p className="mb-0">
+            <strong className="text-[#e5c07b]">ProRes playback in media players:</strong> ProRes
+            422 LT <code>.mov</code> files are large 10-bit 4:2:2 editing intermediates and often
+            appear choppy or drop frames in VLC or Windows Media Player. This is normal — import
+            them directly into After Effects, Premiere Pro, or DaVinci Resolve for smooth timeline
+            scrubbing and playback.
           </p>
         </InfoDialog>
       )}

@@ -11,6 +11,7 @@ import type { DownloaderService } from '../services/downloader';
 import type { ProcessRegistry } from '../services/process-registry';
 import type { ClipboardWatcher } from '../services/clipboard';
 import type { DownloadArchiveStore } from '../services/duplicates';
+import type { RemoveBgService } from '../services/removebg';
 
 export interface MainContext {
   appVersion: string;
@@ -21,6 +22,7 @@ export interface MainContext {
   downloader: DownloaderService;
   registry: ProcessRegistry;
   clipboardWatcher: ClipboardWatcher;
+  removeBg: RemoveBgService;
   logsImagesDir: string;
   emitLog: (message: string, type?: LogMessageEvent['type']) => void;
   emitProgress: (percent: number, jobId?: string) => void;

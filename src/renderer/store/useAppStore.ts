@@ -12,6 +12,10 @@ import type {
   MediaLogsState,
   ProjectEntry,
   ProjectTemplate,
+  RemoveBgJobUpdateEvent,
+  RemoveBgModelProgressEvent,
+  RemoveBgModelStatus,
+  RemoveBgOutputMode,
   StagedFileItem,
   SubfolderEntry,
   UpdateInfo,
@@ -25,10 +29,24 @@ import {
 } from '../../shared/constants';
 import { collectV1LocalStorageSnapshot } from '../utils/migration';
 
-export type MainTab = 'downloader' | 'logs' | 'hotlinks';
+export type MainTab = 'downloader' | 'logs' | 'hotlinks' | 'removebg';
 export type DockTab = 'queue' | 'output';
 export type SettingsSection = 'general' | 'downloads' | 'auth' | 'templates' | 'about';
-export type HelpModalType = 'appNotes' | 'cookie' | 'browser' | 'globalBins' | null;
+export type HelpModalType = 'appNotes' | 'cookie' | 'browser' | 'globalBins' | 'aeCompat' | null;
+
+export interface RemoveBgJobItem {
+  id: string;
+  inputPath: string;
+  fileName: string;
+  size: number;
+  status: 'staged' | 'queued' | 'processing' | 'done' | 'error' | 'cancelled';
+  progress: number;
+  outputPath?: string;
+  provider?: string;
+  elapsedMs?: number;
+  error?: string;
+  completedAt?: number;
+}
 
 export interface ConfirmDialogState {
   title: string;
@@ -89,6 +107,15 @@ interface AppState {
   logs: MediaLogsState;
   hotlinks: HotlinkItem[];
   updateInfo: UpdateInfo | null;
+
+  // Remove BG state (lazy-loaded on tab visit)
+  removeBgModels: RemoveBgModelStatus[];
+  removeBgModelsLoaded: boolean;
+  removeBgModelProgress: Record<string, RemoveBgModelProgressEvent>;
+  removeBgJobs: RemoveBgJobItem[];
+  removeBgOutputMode: RemoveBgOutputMode;
+  removeBgOutputDir: string;
+  removeBgBatchRunning: boolean;
 
   // UI layout state
   activeTab: MainTab;
@@ -187,6 +214,21 @@ interface AppState {
   // Downloads
   runDownload: (targetSubfolder: string, isAbsolute?: boolean) => Promise<void>;
   resolveDuplicate: (action: 'skip' | DuplicateAction) => Promise<void>;
+
+  // Remove BG
+  loadRemoveBgModels: () => Promise<void>;
+  downloadRemoveBgModel: (modelId: string) => Promise<void>;
+  cancelRemoveBgModelDownload: (modelId: string) => Promise<void>;
+  deleteRemoveBgModel: (modelId: string) => Promise<void>;
+  applyRemoveBgModelProgress: (event: RemoveBgModelProgressEvent) => void;
+  addRemoveBgImages: (files: StagedFileItem[]) => void;
+  removeRemoveBgJob: (jobId: string) => void;
+  clearRemoveBgJobs: (onlyCompleted?: boolean) => void;
+  setRemoveBgOutputMode: (mode: RemoveBgOutputMode) => void;
+  setRemoveBgOutputDir: (dir: string) => void;
+  runRemoveBgBatch: () => Promise<void>;
+  cancelRemoveBgBatch: () => Promise<void>;
+  applyRemoveBgJobUpdate: (event: RemoveBgJobUpdateEvent) => void;
 }
 
 let progressResetTimer: number | null = null;
@@ -210,6 +252,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   logs: { slots: [...DEFAULT_LOG_SLOTS], data: {} },
   hotlinks: [],
   updateInfo: null,
+
+  removeBgModels: [],
+  removeBgModelsLoaded: false,
+  removeBgModelProgress: {},
+  removeBgJobs: [],
+  removeBgOutputMode: 'alongside',
+  removeBgOutputDir: '',
+  removeBgBatchRunning: false,
 
   activeTab: 'downloader',
   isDockOpen: true,
@@ -490,7 +540,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   updateSettings: async (patch) => {
     const next = { ...get().settings, ...patch };
-    set({ settings: next });
+    const switchAwayFromRemoveBg =
+      patch.showRemoveBgTab === false && get().activeTab === 'removebg';
+    set({
+      settings: next,
+      ...(switchAwayFromRemoveBg ? { activeTab: 'downloader' as MainTab } : {}),
+    });
     await window.api.saveSettings(next);
   },
 
@@ -1102,5 +1157,217 @@ export const useAppStore = create<AppState>((set, get) => ({
         ),
       }));
     }
+  },
+
+  loadRemoveBgModels: async () => {
+    const models = await window.api.getRemoveBgModels();
+    set({ removeBgModels: models, removeBgModelsLoaded: true });
+  },
+
+  downloadRemoveBgModel: async (modelId) => {
+    set((s) => ({
+      removeBgModelProgress: {
+        ...s.removeBgModelProgress,
+        [modelId]: {
+          modelId,
+          status: 'downloading',
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+        },
+      },
+    }));
+    const res = await window.api.downloadRemoveBgModel(modelId);
+    const models = await window.api.getRemoveBgModels();
+    set((s) => {
+      const nextProgress = { ...s.removeBgModelProgress };
+      delete nextProgress[modelId];
+      return { removeBgModels: models, removeBgModelProgress: nextProgress };
+    });
+    if (res.ok) {
+      await get().updateSettings({ removeBgModelId: modelId });
+      get().pushToast('Background removal model ready', 'success');
+    } else if (res.error && !res.error.toLowerCase().includes('cancel')) {
+      get().pushToast(res.error, 'error');
+    }
+  },
+
+  cancelRemoveBgModelDownload: async (modelId) => {
+    await window.api.cancelRemoveBgModelDownload(modelId);
+    set((s) => {
+      const nextProgress = { ...s.removeBgModelProgress };
+      delete nextProgress[modelId];
+      return { removeBgModelProgress: nextProgress };
+    });
+  },
+
+  deleteRemoveBgModel: async (modelId) => {
+    const res = await window.api.deleteRemoveBgModel(modelId);
+    const models = await window.api.getRemoveBgModels();
+    set({ removeBgModels: models });
+    if (res.ok) {
+      if (get().settings.removeBgModelId === modelId) {
+        const remainingInstalled = models.find((m) => m.installed);
+        if (remainingInstalled) {
+          await get().updateSettings({ removeBgModelId: remainingInstalled.id });
+        }
+      }
+      get().pushToast('Deleted model files', 'info');
+    } else if (res.error) {
+      get().pushToast(res.error, 'error');
+    }
+  },
+
+  applyRemoveBgModelProgress: (event) => {
+    set((s) => ({
+      removeBgModelProgress: {
+        ...s.removeBgModelProgress,
+        [event.modelId]: event,
+      },
+    }));
+  },
+
+  addRemoveBgImages: (files) => {
+    if (!files || files.length === 0) return;
+    set((s) => {
+      const existing = new Set(
+        s.removeBgJobs
+          .filter((j) => j.status === 'staged' || j.status === 'queued' || j.status === 'processing')
+          .map((j) => j.inputPath.toLowerCase())
+      );
+      const now = Date.now();
+      const additions: RemoveBgJobItem[] = [];
+      files.forEach((f, idx) => {
+        const key = f.path.toLowerCase();
+        if (existing.has(key)) return;
+        existing.add(key);
+        additions.push({
+          id: `rbg_${now.toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          inputPath: f.path,
+          fileName: f.name,
+          size: f.size,
+          status: 'staged',
+          progress: 0,
+        });
+      });
+      return { removeBgJobs: [...additions, ...s.removeBgJobs] };
+    });
+  },
+
+  removeRemoveBgJob: (jobId) =>
+    set((s) => ({
+      removeBgJobs: s.removeBgJobs.filter((j) => j.id !== jobId),
+    })),
+
+  clearRemoveBgJobs: (onlyCompleted = false) =>
+    set((s) => ({
+      removeBgJobs: onlyCompleted
+        ? s.removeBgJobs.filter(
+            (j) => j.status === 'staged' || j.status === 'queued' || j.status === 'processing'
+          )
+        : s.removeBgJobs.filter((j) => j.status === 'processing'),
+    })),
+
+  setRemoveBgOutputMode: (mode) => set({ removeBgOutputMode: mode }),
+  setRemoveBgOutputDir: (dir) => set({ removeBgOutputDir: dir }),
+
+  runRemoveBgBatch: async () => {
+    const state = get();
+    if (state.removeBgBatchRunning) return;
+
+    const runnable = state.removeBgJobs.filter(
+      (j) => j.status === 'staged' || j.status === 'error' || j.status === 'cancelled'
+    );
+    if (runnable.length === 0) {
+      state.pushToast('Add images to process first', 'warn');
+      return;
+    }
+
+    const activeModel = state.removeBgModels.find((m) => m.id === state.settings.removeBgModelId);
+    if (!activeModel || !activeModel.installed) {
+      state.pushToast('Download and select a model first', 'warn');
+      return;
+    }
+
+    if (state.removeBgOutputMode === 'folder' && !state.removeBgOutputDir.trim()) {
+      state.pushToast('Choose an output folder first', 'warn');
+      return;
+    }
+
+    // Process oldest-added first so batch order feels natural
+    const ordered = [...runnable].reverse();
+    const runnableIds = new Set(ordered.map((j) => j.id));
+
+    set((s) => ({
+      removeBgBatchRunning: true,
+      removeBgJobs: s.removeBgJobs.map((j) =>
+        runnableIds.has(j.id)
+          ? { ...j, status: 'queued', progress: 0, error: undefined }
+          : j
+      ),
+    }));
+
+    try {
+      const res = await window.api.runRemoveBgBatch({
+        modelId: activeModel.id,
+        outputMode: state.removeBgOutputMode,
+        outputDir: state.removeBgOutputDir,
+        items: ordered.map((j) => ({
+          jobId: j.id,
+          inputPath: j.inputPath,
+          fileName: j.fileName,
+        })),
+      });
+
+      if (!res.ok && res.error) {
+        state.pushToast(res.error, 'error');
+      } else if (res.ok) {
+        const doneCount = get().removeBgJobs.filter(
+          (j) => runnableIds.has(j.id) && j.status === 'done'
+        ).length;
+        if (doneCount > 0) {
+          state.pushToast(
+            doneCount === 1
+              ? 'Removed background from 1 image'
+              : `Removed backgrounds from ${doneCount} images`,
+            'success'
+          );
+        }
+      }
+    } finally {
+      set({ removeBgBatchRunning: false });
+    }
+  },
+
+  cancelRemoveBgBatch: async () => {
+    await window.api.cancelRemoveBgBatch();
+    set((s) => ({
+      removeBgBatchRunning: false,
+      removeBgJobs: s.removeBgJobs.map((j) =>
+        j.status === 'queued' || j.status === 'processing'
+          ? { ...j, status: 'cancelled', error: 'Cancelled' }
+          : j
+      ),
+    }));
+    get().pushToast('Cancelled background removal batch', 'warn');
+  },
+
+  applyRemoveBgJobUpdate: (event) => {
+    set((s) => ({
+      removeBgJobs: s.removeBgJobs.map((j) =>
+        j.id === event.jobId
+          ? {
+              ...j,
+              status: event.status,
+              progress: event.progress,
+              outputPath: event.outputPath ?? j.outputPath,
+              provider: event.provider ?? j.provider,
+              elapsedMs: event.elapsedMs ?? j.elapsedMs,
+              error: event.error,
+              completedAt: event.status === 'done' ? Date.now() : j.completedAt,
+            }
+          : j
+      ),
+    }));
   },
 }));

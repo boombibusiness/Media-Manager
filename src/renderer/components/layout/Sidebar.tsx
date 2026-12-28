@@ -15,6 +15,7 @@ import {
   PinOff,
   Plus,
   RefreshCw,
+  Scissors,
   Settings,
   X,
 } from 'lucide-react';
@@ -38,6 +39,14 @@ export const Sidebar: React.FC = () => {
   const projectsCount = useAppStore((s) => s.projects.length);
   const slotsCount = useAppStore((s) => s.logs.slots.length);
   const hotlinksCount = useAppStore((s) => s.hotlinks.length);
+  const showRemoveBgTab = useAppStore((s) => s.settings.showRemoveBgTab);
+  const removeBgActiveCount = useAppStore(
+    (s) =>
+      s.removeBgJobs.filter(
+        (j) => j.status === 'staged' || j.status === 'queued' || j.status === 'processing'
+      ).length
+  );
+  const removeBgRunning = useAppStore((s) => s.removeBgBatchRunning);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
   const switchWorkspace = useAppStore((s) => s.switchWorkspace);
   const pinWorkspace = useAppStore((s) => s.pinWorkspace);
@@ -319,6 +328,35 @@ export const Sidebar: React.FC = () => {
           </span>
           <span className="text-[11px] tabular-nums text-[#656e7c]">{hotlinksCount}</span>
         </button>
+
+        {showRemoveBgTab && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('removebg')}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer border ${
+              activeTab === 'removebg'
+                ? 'bg-[#aec6cf]/12 text-[#eceef2] border-[#aec6cf]/25'
+                : 'bg-transparent text-[#9aa3af] border-transparent hover:bg-[#1a1d21] hover:text-[#eceef2]'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Scissors
+                size={15}
+                className={activeTab === 'removebg' ? 'text-[#aec6cf]' : 'text-[#656e7c]'}
+              />
+              Remove BG
+            </span>
+            {removeBgActiveCount > 0 && (
+              <span
+                className={`text-[11px] tabular-nums ${
+                  removeBgRunning ? 'text-[#aec6cf]' : 'text-[#656e7c]'
+                }`}
+              >
+                {removeBgActiveCount}
+              </span>
+            )}
+          </button>
+        )}
       </nav>
 
       {/* Integrated Global Bins */}

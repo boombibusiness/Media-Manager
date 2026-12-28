@@ -67,6 +67,9 @@ export interface AppSettings {
   aeTranscodeCodec: AETranscodeCodec;
   aeTranscodeNvenc: boolean;
   aeTranscodeOriginal: AETranscodeOriginalMode;
+  // Phase 5: Optional Remove BG
+  showRemoveBgTab: boolean;
+  removeBgModelId: string;
 }
 
 export interface FilterSettings {
@@ -226,6 +229,61 @@ export interface UpdateInfo {
   error?: string;
 }
 
+export type RemoveBgPreprocessKind = 'isnet' | 'imagenet';
+export type RemoveBgPostprocessKind = 'auto' | 'minmax' | 'sigmoid';
+
+export interface RemoveBgModelSpec {
+  id: string;
+  name: string;
+  badge?: string;
+  subtitle: string;
+  approxSizeMB: number;
+  fileName: string;
+  url: string;
+  sha256?: string;
+  inputSize: number;
+  preprocess: RemoveBgPreprocessKind;
+  postprocess: RemoveBgPostprocessKind;
+}
+
+export interface RemoveBgModelStatus extends RemoveBgModelSpec {
+  installed: boolean;
+  sizeBytes: number;
+  localPath: string;
+}
+
+export interface RemoveBgModelProgressEvent {
+  modelId: string;
+  status: 'downloading' | 'verifying' | 'done' | 'error' | 'cancelled';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  error?: string;
+}
+
+export type RemoveBgOutputMode = 'alongside' | 'folder';
+
+export interface RemoveBgBatchRequest {
+  modelId: string;
+  outputMode: RemoveBgOutputMode;
+  outputDir: string;
+  items: Array<{
+    jobId: string;
+    inputPath: string;
+    fileName: string;
+  }>;
+}
+
+export interface RemoveBgJobUpdateEvent {
+  jobId: string;
+  status: 'queued' | 'processing' | 'done' | 'error' | 'cancelled';
+  progress: number;
+  outputPath?: string;
+  provider?: string;
+  elapsedMs?: number;
+  error?: string;
+}
+
 export interface DownloadRequest {
   jobId?: string;
   targetSubfolder: string;
@@ -375,6 +433,15 @@ export interface WindowApi {
   getPathForFile(file: File): string;
   toMediaUrl(filePath: string, cacheBust?: number): string;
 
+  // Phase 5: Optional Remove BG
+  getRemoveBgModels(): Promise<RemoveBgModelStatus[]>;
+  downloadRemoveBgModel(modelId: string): Promise<ActionResult<RemoveBgModelStatus>>;
+  cancelRemoveBgModelDownload(modelId: string): Promise<ActionResult>;
+  deleteRemoveBgModel(modelId: string): Promise<ActionResult<RemoveBgModelStatus[]>>;
+  selectRemoveBgImages(): Promise<StagedFileItem[]>;
+  runRemoveBgBatch(req: RemoveBgBatchRequest): Promise<ActionResult>;
+  cancelRemoveBgBatch(): Promise<ActionResult>;
+
   // Subscriptions
   onLog(cb: (event: LogMessageEvent) => void): () => void;
   onProgress(cb: (event: ProgressEvent) => void): () => void;
@@ -384,4 +451,6 @@ export interface WindowApi {
   onBinsChanged(cb: (bins: GlobalBin[]) => void): () => void;
   onClipboardUrl(cb: (event: ClipboardUrlEvent) => void): () => void;
   onUpdateAvailable(cb: (info: UpdateInfo) => void): () => void;
+  onRemoveBgModelProgress(cb: (event: RemoveBgModelProgressEvent) => void): () => void;
+  onRemoveBgJobUpdate(cb: (event: RemoveBgJobUpdateEvent) => void): () => void;
 }

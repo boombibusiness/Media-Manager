@@ -20,6 +20,7 @@ import {
   DEFAULT_LOG_SLOTS,
   DEFAULT_SETTINGS,
   MAX_RECENT_WORKSPACES,
+  REMOVEBG_MODELS,
 } from '../../shared/constants';
 import { normalizePathKey } from './paths';
 
@@ -174,11 +175,23 @@ export class AppStore {
     ]);
 
     if (settings) {
+      const mergedSettings = { ...DEFAULT_SETTINGS, ...(settings.settings ?? {}) };
+      let migratedSettings = false;
+      if (
+        mergedSettings.removeBgModelId &&
+        !REMOVEBG_MODELS.some((m) => m.id === mergedSettings.removeBgModelId)
+      ) {
+        mergedSettings.removeBgModelId = DEFAULT_SETTINGS.removeBgModelId;
+        migratedSettings = true;
+      }
       this.settingsFile = {
-        settings: { ...DEFAULT_SETTINGS, ...(settings.settings ?? {}) },
+        settings: mergedSettings,
         filters: { ...DEFAULT_FILTERS, ...(settings.filters ?? {}) },
         updateInfo: settings.updateInfo ?? null,
       };
+      if (migratedSettings) {
+        await this.writeJson('settings.json', this.settingsFile);
+      }
     }
 
     if (workspaces) {

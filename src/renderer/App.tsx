@@ -14,6 +14,7 @@ import { ProjectList } from './components/projects/ProjectList';
 import { FolderTree } from './components/projects/FolderTree';
 import { MediaLogsView } from './components/logs/MediaLogsView';
 import { HotlinksView } from './components/hotlinks/HotlinksView';
+import { RemoveBgView } from './components/removebg/RemoveBgView';
 import { ProjectNotesModal } from './components/notes/ProjectNotesModal';
 import { SettingsModal } from './components/settings/SettingsModal';
 
@@ -27,6 +28,8 @@ export const App: React.FC = () => {
   const setBinsDirect = useAppStore((s) => s.setBinsDirect);
   const handleClipboardUrl = useAppStore((s) => s.handleClipboardUrl);
   const setUpdateInfo = useAppStore((s) => s.setUpdateInfo);
+  const applyRemoveBgModelProgress = useAppStore((s) => s.applyRemoveBgModelProgress);
+  const applyRemoveBgJobUpdate = useAppStore((s) => s.applyRemoveBgJobUpdate);
 
   const activeTab = useAppStore((s) => s.activeTab);
   const workspaceReady = useAppStore((s) => s.workspaceReady);
@@ -51,6 +54,12 @@ export const App: React.FC = () => {
     const unsubBins = window.api.onBinsChanged((bins) => setBinsDirect(bins));
     const unsubClip = window.api.onClipboardUrl((ev) => handleClipboardUrl(ev));
     const unsubUpdate = window.api.onUpdateAvailable((info) => setUpdateInfo(info));
+    const unsubRemoveBgModel = window.api.onRemoveBgModelProgress((ev) =>
+      applyRemoveBgModelProgress(ev)
+    );
+    const unsubRemoveBgJob = window.api.onRemoveBgJobUpdate((ev) =>
+      applyRemoveBgJobUpdate(ev)
+    );
 
     // Prevent Electron from navigating when files/links are dropped outside target zones
     const onDocDragOver = (e: DragEvent) => {
@@ -70,7 +79,9 @@ export const App: React.FC = () => {
         types.includes('text/uri-list') ||
         types.includes('text/html');
       const target = e.target as HTMLElement | null;
-      const insideDropZone = Boolean(target?.closest('#dropZone'));
+      const insideDropZone = Boolean(
+        target?.closest('#dropZone') || target?.closest('#removeBgDropZone')
+      );
       if (isFileOrLink && !insideDropZone && target?.id !== 'links') {
         e.preventDefault();
       }
@@ -88,6 +99,8 @@ export const App: React.FC = () => {
       unsubBins();
       unsubClip();
       unsubUpdate();
+      unsubRemoveBgModel();
+      unsubRemoveBgJob();
       document.removeEventListener('dragover', onDocDragOver);
       document.removeEventListener('drop', onDocDrop);
     };
@@ -101,6 +114,8 @@ export const App: React.FC = () => {
     setBinsDirect,
     handleClipboardUrl,
     setUpdateInfo,
+    applyRemoveBgModelProgress,
+    applyRemoveBgJobUpdate,
   ]);
 
   return (
@@ -115,6 +130,8 @@ export const App: React.FC = () => {
             <MediaLogsView />
           ) : activeTab === 'hotlinks' ? (
             <HotlinksView />
+          ) : activeTab === 'removebg' ? (
+            <RemoveBgView />
           ) : !workspaceReady ? (
             <WorkspaceSetup />
           ) : activeProject ? (

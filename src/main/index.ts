@@ -17,12 +17,14 @@ import { BinaryUpdater } from './services/updater-bins';
 import { ClipboardWatcher } from './services/clipboard';
 import { checkGitHubRelease } from './services/updater';
 import { DownloadArchiveStore } from './services/duplicates';
+import { RemoveBgService } from './services/removebg';
 import { scanFolderStats } from './services/scanner';
 import { normalizePathKey, type BinaryLocatorOptions } from './services/paths';
 import { registerStorageIpc } from './ipc/storage.ipc';
 import { registerWorkspaceIpc } from './ipc/workspace.ipc';
 import { registerDownloadIpc } from './ipc/download.ipc';
 import { registerSystemIpc } from './ipc/system.ipc';
+import { registerRemoveBgIpc } from './ipc/removebg.ipc';
 import type { MainContext } from './ipc/context';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -213,6 +215,20 @@ async function bootstrap(): Promise<void> {
     return fresh;
   };
 
+  const modelsDir = path.join(userDataPath, 'models', 'removebg');
+  const rawWorkerPath = path.resolve(__dirname, '../workers/removebg.worker.mjs');
+  const workerPath = app.isPackaged
+    ? rawWorkerPath.replace('app.asar', 'app.asar.unpacked')
+    : rawWorkerPath;
+
+  const removeBg = new RemoveBgService({
+    modelsDir,
+    workerPath,
+    onModelProgress: (ev) => sendToRenderer(IPC.EVENT_REMOVEBG_MODEL_PROGRESS, ev),
+    onJobUpdate: (ev) => sendToRenderer(IPC.EVENT_REMOVEBG_JOB_UPDATE, ev),
+    onLog: emitLog,
+  });
+
   const ctx: MainContext = {
     appVersion,
     getMainWindow: () => mainWindow,
@@ -222,6 +238,7 @@ async function bootstrap(): Promise<void> {
     downloader,
     registry,
     clipboardWatcher,
+    removeBg,
     logsImagesDir,
     emitLog,
     emitProgress,
@@ -236,6 +253,7 @@ async function bootstrap(): Promise<void> {
   registerWorkspaceIpc(ctx);
   registerDownloadIpc(ctx);
   registerSystemIpc(ctx);
+  registerRemoveBgIpc(ctx);
 
   const createWindow = () => {
     const iconCandidate = path.join(app.getAppPath(), 'icon.png');
@@ -339,6 +357,7 @@ async function bootstrap(): Promise<void> {
 
   app.on('before-quit', () => {
     clipboardWatcher.stop();
+    removeBg.dispose().catch(() => {});
     downloader.cancelActiveTransfers();
     registry.killAll();
     watchers.closeAll().catch(() => {});

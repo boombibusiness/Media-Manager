@@ -33,6 +33,12 @@
       "icon": "icon.png"
     },
     "asar": true,
+    "asarUnpack": [
+      "dist-electron/workers/**/*",
+      "node_modules/onnxruntime-node/**/*",
+      "node_modules/sharp/**/*",
+      "node_modules/@img/**/*"
+    ],
     "extraResources": [
       {
         "from": "bin",
@@ -45,6 +51,8 @@
   },
   "dependencies": {
     "chokidar": "^6.0.1",
+    "onnxruntime-node": "^1.31.1",
+    "sharp": "^0.35.6",
     "yauzl": "^3.4.0"
   },
   "devDependencies": {

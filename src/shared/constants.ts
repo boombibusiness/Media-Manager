@@ -1,4 +1,9 @@
-import type { AppSettings, FilterSettings, ProjectTemplate } from './types';
+import type {
+  AppSettings,
+  FilterSettings,
+  ProjectTemplate,
+  RemoveBgModelSpec,
+} from './types';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: false,
@@ -26,6 +31,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aeTranscodeCodec: 'h264_high',
   aeTranscodeNvenc: false,
   aeTranscodeOriginal: 'replace',
+  showRemoveBgTab: true,
+  removeBgModelId: 'inspyrenet-ultra',
 };
 
 export const DEFAULT_FILTERS: FilterSettings = {
@@ -63,5 +70,39 @@ export const BUILTIN_PROJECT_TEMPLATES: ProjectTemplate[] = [
 export const GITHUB_RELEASE_REPO = 'boombibusiness/Media-Manager';
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MAX_RECENT_WORKSPACES = 10;
+
+export const REMOVEBG_MODELS: RemoveBgModelSpec[] = [
+  {
+    id: 'inspyrenet-ultra',
+    name: 'InSPyReNet Ultra',
+    badge: 'Recommended',
+    subtitle: 'Same model family as bgclear.ai — fast, clean edges on portraits & subjects (~395 MB).',
+    approxSizeMB: 395,
+    fileName: 'inspyrenet-swinb-plus-ultra.onnx',
+    url: 'https://huggingface.co/OS-Software/InSPyReNet-SwinB-Plus-Ultra-ONNX/resolve/main/onnx/model.onnx',
+    inputSize: 1024,
+    preprocess: 'imagenet',
+    postprocess: 'auto',
+  },
+  {
+    id: 'birefnet-general',
+    name: 'BiRefNet General',
+    badge: 'Max Detail',
+    subtitle: 'Heavyweight full-size model for maximum precision on fine hair & complex scenes (~928 MB).',
+    approxSizeMB: 928,
+    fileName: 'BiRefNet-general-epoch_244.onnx',
+    url: 'https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-general-epoch_244.onnx',
+    inputSize: 1024,
+    preprocess: 'imagenet',
+    postprocess: 'auto',
+  },
+];
+
+export const LEGACY_REMOVEBG_FILENAMES = [
+  'isnet-general-use.onnx',
+  'birefnet-lite-web.onnx',
+];
+
+export const REMOVEBG_SUPPORTED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'];
 
 export const MEDIA_PROTOCOL = 'mm-file';

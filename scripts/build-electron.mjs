@@ -21,6 +21,19 @@ export async function buildElectron() {
       },
     }),
     esbuild.build({
+      entryPoints: [path.join(rootDir, 'src/main/workers/removebg.worker.ts')],
+      outfile: path.join(rootDir, 'dist-electron/workers/removebg.worker.mjs'),
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node22',
+      sourcemap: true,
+      packages: 'external',
+      alias: {
+        '@shared': path.join(rootDir, 'src/shared'),
+      },
+    }),
+    esbuild.build({
       entryPoints: [path.join(rootDir, 'src/preload/index.ts')],
       outfile: path.join(rootDir, 'dist-electron/preload/index.cjs'),
       bundle: true,
@@ -42,7 +55,7 @@ const isDirectRun =
 if (isDirectRun) {
   buildElectron()
     .then(() => {
-      console.log('Built Electron main & preload bundles.');
+      console.log('Built Electron main, worker & preload bundles.');
     })
     .catch((err) => {
       console.error('Failed to build Electron bundles:', err);

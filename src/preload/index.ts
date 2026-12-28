@@ -15,6 +15,9 @@ import type {
   ProgressEvent,
   ProjectNotesData,
   ProjectTemplate,
+  RemoveBgBatchRequest,
+  RemoveBgJobUpdateEvent,
+  RemoveBgModelProgressEvent,
   UpdateInfo,
   V1MigrationPayload,
   WindowApi,
@@ -129,6 +132,19 @@ const api: WindowApi = {
     return `${MEDIA_PROTOCOL}://local?${params.toString()}`;
   },
 
+  // Phase 5: Optional Remove BG
+  getRemoveBgModels: () => ipcRenderer.invoke(IPC.REMOVEBG_GET_MODELS),
+  downloadRemoveBgModel: (modelId: string) =>
+    ipcRenderer.invoke(IPC.REMOVEBG_DOWNLOAD_MODEL, modelId),
+  cancelRemoveBgModelDownload: (modelId: string) =>
+    ipcRenderer.invoke(IPC.REMOVEBG_CANCEL_DOWNLOAD, modelId),
+  deleteRemoveBgModel: (modelId: string) =>
+    ipcRenderer.invoke(IPC.REMOVEBG_DELETE_MODEL, modelId),
+  selectRemoveBgImages: () => ipcRenderer.invoke(IPC.REMOVEBG_SELECT_IMAGES),
+  runRemoveBgBatch: (req: RemoveBgBatchRequest) =>
+    ipcRenderer.invoke(IPC.REMOVEBG_RUN_BATCH, req),
+  cancelRemoveBgBatch: () => ipcRenderer.invoke(IPC.REMOVEBG_CANCEL_BATCH),
+
   // Event Subscriptions
   onLog: (cb: (event: LogMessageEvent) => void) => subscribe(IPC.EVENT_LOG, cb),
   onProgress: (cb: (event: ProgressEvent) => void) => subscribe(IPC.EVENT_PROGRESS, cb),
@@ -138,6 +154,10 @@ const api: WindowApi = {
   onBinsChanged: (cb: (bins: GlobalBin[]) => void) => subscribe(IPC.EVENT_BINS_CHANGED, cb),
   onClipboardUrl: (cb: (event: ClipboardUrlEvent) => void) => subscribe(IPC.EVENT_CLIPBOARD_URL, cb),
   onUpdateAvailable: (cb: (info: UpdateInfo) => void) => subscribe(IPC.EVENT_UPDATE_AVAILABLE, cb),
+  onRemoveBgModelProgress: (cb: (event: RemoveBgModelProgressEvent) => void) =>
+    subscribe(IPC.EVENT_REMOVEBG_MODEL_PROGRESS, cb),
+  onRemoveBgJobUpdate: (cb: (event: RemoveBgJobUpdateEvent) => void) =>
+    subscribe(IPC.EVENT_REMOVEBG_JOB_UPDATE, cb),
 };
 
 contextBridge.exposeInMainWorld('api', api);

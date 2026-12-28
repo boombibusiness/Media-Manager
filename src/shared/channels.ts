@@ -55,6 +55,15 @@ export const IPC = {
   SYSTEM_CHECK_UPDATES: 'system:check-updates',
   SYSTEM_GET_APP_VERSION: 'system:get-app-version',
 
+  // Phase 5: Optional Remove BG
+  REMOVEBG_GET_MODELS: 'removebg:get-models',
+  REMOVEBG_DOWNLOAD_MODEL: 'removebg:download-model',
+  REMOVEBG_CANCEL_DOWNLOAD: 'removebg:cancel-download',
+  REMOVEBG_DELETE_MODEL: 'removebg:delete-model',
+  REMOVEBG_SELECT_IMAGES: 'removebg:select-images',
+  REMOVEBG_RUN_BATCH: 'removebg:run-batch',
+  REMOVEBG_CANCEL_BATCH: 'removebg:cancel-batch',
+
   // Main -> Renderer Push Events
   EVENT_LOG: 'event:log',
   EVENT_PROGRESS: 'event:progress',
@@ -64,4 +73,6 @@ export const IPC = {
   EVENT_BINS_CHANGED: 'event:bins-changed',
   EVENT_CLIPBOARD_URL: 'event:clipboard-url',
   EVENT_UPDATE_AVAILABLE: 'event:update-available',
+  EVENT_REMOVEBG_MODEL_PROGRESS: 'event:removebg-model-progress',
+  EVENT_REMOVEBG_JOB_UPDATE: 'event:removebg-job-update',
 } as const;
