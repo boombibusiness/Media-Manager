@@ -25,6 +25,7 @@ import {
 
 export const FolderTree: React.FC = () => {
   const activeProject = useAppStore((s) => s.activeProject);
+  const activeProjectNotesMeta = useAppStore((s) => s.activeProjectNotesMeta);
   const subfolders = useAppStore((s) => s.subfolders);
   const folderOrder = useAppStore((s) => s.folderOrder);
   const openNestedFolders = useAppStore((s) => s.openNestedFolders);
@@ -328,6 +329,13 @@ export const FolderTree: React.FC = () => {
           >
             <StickyNote size={14} />
             Notes
+            {activeProjectNotesMeta.timestampCount > 0 ? (
+              <span className="px-1.5 py-0.2 rounded-full bg-[#aec6cf]/18 text-[#aec6cf] text-[10.5px] font-semibold tabular-nums">
+                {activeProjectNotesMeta.timestampCount}
+              </span>
+            ) : activeProjectNotesMeta.hasText ? (
+              <span className="w-1.5 h-1.5 rounded-full bg-[#aec6cf]" />
+            ) : null}
           </button>
         </div>
       </header>

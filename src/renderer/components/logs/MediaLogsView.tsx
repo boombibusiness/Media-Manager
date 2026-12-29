@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { LogSortMode } from '../../../shared/types';
 import { useAppStore } from '../../store/useAppStore';
+import { useBackdropDismiss } from '../../utils/useBackdropDismiss';
 import {
   dropPositionToClass,
   getDropPosition,
@@ -42,6 +43,8 @@ export const MediaLogsView: React.FC = () => {
   const [renameTarget, setRenameTarget] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [renameError, setRenameError] = useState('');
+  const addSlotBackdrop = useBackdropDismiss(() => setShowAddSlot(false));
+  const renameSlotBackdrop = useBackdropDismiss(() => setRenameTarget(null));
 
   const [draggedSlot, setDraggedSlot] = useState<string | null>(null);
   const [hoverTarget, setHoverTarget] = useState<{ slot: string; pos: DropPosition } | null>(null);
@@ -434,7 +437,7 @@ export const MediaLogsView: React.FC = () => {
 
       {/* Add Custom Slot Modal */}
       {showAddSlot && (
-        <div className="mm-backdrop z-40" onClick={() => setShowAddSlot(false)}>
+        <div className="mm-backdrop z-40" {...addSlotBackdrop}>
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-[380px] rounded-xl bg-[#131518] border border-[#242830] p-6 shadow-2xl"
@@ -487,7 +490,7 @@ export const MediaLogsView: React.FC = () => {
 
       {/* Rename Slot Modal */}
       {renameTarget && (
-        <div className="mm-backdrop z-40" onClick={() => setRenameTarget(null)}>
+        <div className="mm-backdrop z-40" {...renameSlotBackdrop}>
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-[380px] rounded-xl bg-[#131518] border border-[#242830] p-6 shadow-2xl"

@@ -157,26 +157,6 @@ export function postprocessMaskToAlphaUint8(
 }
 
 /**
- * Interleaves full-resolution 3-channel RGB and 1-channel Alpha into 4-channel RGBA.
- */
-export function compositeRgbAndAlpha(
-  rgb: Uint8Array,
-  alpha: Uint8Array,
-  pixelCount: number
-): Uint8Array {
-  const rgba = new Uint8Array(pixelCount * 4);
-  for (let i = 0; i < pixelCount; i++) {
-    const rgbIdx = i * 3;
-    const rgbaIdx = i * 4;
-    rgba[rgbaIdx] = rgb[rgbIdx];
-    rgba[rgbaIdx + 1] = rgb[rgbIdx + 1];
-    rgba[rgbaIdx + 2] = rgb[rgbIdx + 2];
-    rgba[rgbaIdx + 3] = alpha[i];
-  }
-  return rgba;
-}
-
-/**
  * Loads an input image (path or Buffer), normalizes EXIF orientation and colorspace to guaranteed
  * 3-channel sRGB, and produces a `fit: 'fill'` resized RGB buffer for ONNX inference (zero cropping).
  */

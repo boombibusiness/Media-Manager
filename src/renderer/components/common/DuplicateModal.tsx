@@ -1,11 +1,13 @@
 import React, { useEffect } from 'react';
 import { AlertTriangle, CopyPlus, FolderOpen, RefreshCw, X } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useBackdropDismiss } from '../../utils/useBackdropDismiss';
 
 export const DuplicateModal: React.FC = () => {
   const pending = useAppStore((s) => s.pendingDuplicate);
   const resolveDuplicate = useAppStore((s) => s.resolveDuplicate);
   const pushToast = useAppStore((s) => s.pushToast);
+  const backdropDismiss = useBackdropDismiss(() => resolveDuplicate('skip'));
 
   useEffect(() => {
     if (!pending) return;
@@ -29,7 +31,7 @@ export const DuplicateModal: React.FC = () => {
   };
 
   return (
-    <div className="mm-backdrop z-50" onClick={() => resolveDuplicate('skip')}>
+    <div className="mm-backdrop z-50" {...backdropDismiss}>
       <div
         onClick={(e) => e.stopPropagation()}
         className="w-[480px] max-w-[92vw] rounded-xl bg-[#131518] border border-[#242830] shadow-2xl overflow-hidden"

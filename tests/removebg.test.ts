@@ -12,7 +12,6 @@ import {
 } from '../src/shared/cutout-math';
 import {
   composeCutoutPngBuffer,
-  compositeRgbAndAlpha,
   extractOutputMaskDimensions,
   postprocessMaskToAlphaUint8,
   prepareRemoveBgImage,
@@ -140,13 +139,6 @@ describe('Remove BG preprocessing & postprocessing math', () => {
       'sigmoid'
     );
     expect(Array.from(sig)).toEqual([0, 0, 128, 255, 255]);
-  });
-
-  it('composites 3-channel RGB and 1-channel Alpha into RGBA', () => {
-    const rgb = new Uint8Array([10, 20, 30, 40, 50, 60]);
-    const alpha = new Uint8Array([255, 128]);
-    const rgba = compositeRgbAndAlpha(rgb, alpha, 2);
-    expect(Array.from(rgba)).toEqual([10, 20, 30, 255, 40, 50, 60, 128]);
   });
 });
 

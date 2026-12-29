@@ -120,6 +120,8 @@ const api: WindowApi = {
   readClipboardText: () => ipcRenderer.invoke(IPC.SYSTEM_READ_CLIPBOARD_TEXT),
   checkForUpdates: (force?: boolean) => ipcRenderer.invoke(IPC.SYSTEM_CHECK_UPDATES, force),
   getAppVersion: () => ipcRenderer.invoke(IPC.SYSTEM_GET_APP_VERSION),
+  getEngineVersions: () => ipcRenderer.invoke(IPC.SYSTEM_GET_ENGINE_VERSIONS),
+  updateEngines: () => ipcRenderer.invoke(IPC.SYSTEM_UPDATE_ENGINES),
   getPathForFile: (file: File) => {
     try {
       return webUtils.getPathForFile(file) || '';
@@ -163,7 +165,6 @@ const api: WindowApi = {
     subscribe(IPC.EVENT_REMOVEBG_JOB_UPDATE, cb),
   onRemoveBgBatchDone: (cb: (event: RemoveBgBatchDoneEvent) => void) =>
     subscribe(IPC.EVENT_REMOVEBG_BATCH_DONE, cb),
-  onNavigateTab: (cb: (tab: string) => void) => subscribe(IPC.EVENT_NAVIGATE_TAB, cb),
 };
 
 contextBridge.exposeInMainWorld('api', api);

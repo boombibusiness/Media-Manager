@@ -58,6 +58,7 @@ export interface AppSettings {
   logCardSize: number;
   clipboardListener: boolean;
   clipboardMode: ClipboardListenerMode;
+  autoFillClipStartFromUrl: boolean;
   // Phase 4: Duplicate detector, TikTok slideshow, AE Transcoder
   duplicateMode: DuplicateMode;
   duplicateScope: DuplicateScope;
@@ -203,6 +204,8 @@ export interface DuplicateCheckRequest {
   targetSubfolder: string;
   isAbsolute: boolean;
   activeProjectFolder: string;
+  clipStart?: string;
+  clipEnd?: string;
   localFile?: { path: string; name: string; isZip: boolean };
 }
 
@@ -227,6 +230,19 @@ export interface UpdateInfo {
   publishedAt: string;
   checkedAt: number;
   error?: string;
+}
+
+export interface EngineStatus {
+  name: 'yt-dlp' | 'gallery-dl';
+  version: string | null;
+  path: string;
+  status: 'idle' | 'up-to-date' | 'updated' | 'error';
+  message?: string;
+}
+
+export interface EngineVersionsPayload {
+  ytdlp: EngineStatus;
+  gallerydl: EngineStatus;
 }
 
 export type RemoveBgPreprocessKind = 'isnet' | 'imagenet';
@@ -299,6 +315,8 @@ export interface DownloadRequest {
   activeProjectFolder: string;
   url: string;
   customName: string;
+  clipStart?: string;
+  clipEnd?: string;
   duplicateAction?: DuplicateAction;
   overwriteFilePath?: string;
   stagedFile?: string;
@@ -438,6 +456,8 @@ export interface WindowApi {
   readClipboardText(): Promise<string>;
   checkForUpdates(force?: boolean): Promise<UpdateInfo>;
   getAppVersion(): Promise<string>;
+  getEngineVersions(): Promise<EngineVersionsPayload>;
+  updateEngines(): Promise<EngineVersionsPayload>;
   getPathForFile(file: File): string;
   toMediaUrl(filePath: string, cacheBust?: number): string;
 
@@ -466,5 +486,4 @@ export interface WindowApi {
   onRemoveBgModelProgress(cb: (event: RemoveBgModelProgressEvent) => void): () => void;
   onRemoveBgJobUpdate(cb: (event: RemoveBgJobUpdateEvent) => void): () => void;
   onRemoveBgBatchDone(cb: (event: RemoveBgBatchDoneEvent) => void): () => void;
-  onNavigateTab(cb: (tab: string) => void): () => void;
 }

@@ -15,12 +15,19 @@ import {
   Loader2,
   Music,
   Plus,
+  Scissors,
   Square,
   Terminal,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
+import {
+  formatClipTimeInput,
+  formatSecondsCanonical,
+  parseClipRange,
+  parseFlexibleTimeToSeconds,
+} from '../../../shared/clip-range';
 import { useAppStore } from '../../store/useAppStore';
 import { formatBytes } from '../../utils/format';
 
@@ -43,6 +50,11 @@ export const BottomDock: React.FC = () => {
   const setLinksInput = useAppStore((s) => s.setLinksInput);
   const customNameInput = useAppStore((s) => s.customNameInput);
   const setCustomNameInput = useAppStore((s) => s.setCustomNameInput);
+  const clipStartInput = useAppStore((s) => s.clipStartInput);
+  const setClipStartInput = useAppStore((s) => s.setClipStartInput);
+  const clipEndInput = useAppStore((s) => s.clipEndInput);
+  const setClipEndInput = useAppStore((s) => s.setClipEndInput);
+  const clearClipRange = useAppStore((s) => s.clearClipRange);
   const stagedFiles = useAppStore((s) => s.stagedFiles);
   const addStagedFiles = useAppStore((s) => s.addStagedFiles);
   const removeStagedFile = useAppStore((s) => s.removeStagedFile);
@@ -82,6 +94,11 @@ export const BottomDock: React.FC = () => {
     (j) => j.status === 'running' || j.status === 'queued' || j.status === 'transcoding'
   ).length;
   const hasStaged = Boolean(linksInput.trim() || stagedFiles.length > 0);
+  const hasClipInputs = Boolean(clipStartInput.trim() || clipEndInput.trim());
+  const parsedClipRange = useMemo(
+    () => parseClipRange(clipStartInput, clipEndInput),
+    [clipStartInput, clipEndInput]
+  );
   const totalStagedSize = useMemo(
     () => stagedFiles.reduce((acc, f) => acc + (f.size || 0), 0),
     [stagedFiles]
@@ -240,6 +257,26 @@ export const BottomDock: React.FC = () => {
               </span>
             )}
 
+            {hasClipInputs && (
+              <span
+                title={
+                  parsedClipRange.ok
+                    ? `Clip range: ${parsedClipRange.range?.label ?? ''}`
+                    : parsedClipRange.error
+                }
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border truncate max-w-[140px] tabular-nums ${
+                  parsedClipRange.ok
+                    ? 'bg-[#aec6cf]/12 text-[#aec6cf] border-[#aec6cf]/30'
+                    : 'bg-[#e06c75]/15 text-[#f3a1a7] border-[#e06c75]/40'
+                }`}
+              >
+                <Scissors size={10} className="shrink-0" />
+                {parsedClipRange.ok && parsedClipRange.range
+                  ? parsedClipRange.range.label
+                  : 'Invalid range'}
+              </span>
+            )}
+
             <div className="h-3.5 w-px bg-[#242830] mx-1 shrink-0" />
 
             {/* Quick Isolate Pill */}
@@ -293,8 +330,8 @@ export const BottomDock: React.FC = () => {
             <button
               type="button"
               onClick={clearMediaInput}
-              disabled={!hasStaged && !customNameInput}
-              title="Clear link, custom name, and staged files"
+              disabled={!hasStaged && !customNameInput && !hasClipInputs}
+              title="Clear link, custom name, clip range, and staged files"
               className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11.5px] font-medium border border-[#242830] bg-transparent text-[#9aa3af] hover:border-[#343a46] hover:text-[#eceef2] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
             >
               <Eraser size={12} />
@@ -403,14 +440,78 @@ export const BottomDock: React.FC = () => {
                     linksHover ? '!border-[#aec6cf]' : ''
                   }`}
                 />
-                <input
-                  id="customNameInput"
-                  type="text"
-                  value={customNameInput}
-                  onChange={(e) => setCustomNameInput(e.target.value)}
-                  placeholder="Override filename (optional)"
-                  className="mm-input text-[12px] py-1.5"
-                />
+                <div className="flex items-center gap-2 min-w-0">
+                  <input
+                    id="customNameInput"
+                    type="text"
+                    value={customNameInput}
+                    onChange={(e) => setCustomNameInput(e.target.value)}
+                    placeholder="Override filename (optional)"
+                    className="mm-input flex-1 min-w-0 text-[12px] py-1.5"
+                  />
+
+                  {/* Optional Clip Start / End Range */}
+                  <div
+                    title="Optional video clip range (ss, mm:ss, or hh:mm:ss). Leave either blank for open-ended."
+                    className={`flex items-center gap-1 px-1.5 py-0.5 rounded-[7px] bg-[#101215] border shrink-0 transition-colors ${
+                      hasClipInputs && !parsedClipRange.ok
+                        ? 'border-[#e06c75]/60'
+                        : hasClipInputs
+                          ? 'border-[#aec6cf]/45'
+                          : 'border-[#242830]'
+                    }`}
+                  >
+                    <Scissors
+                      size={12}
+                      className={
+                        hasClipInputs && !parsedClipRange.ok
+                          ? 'text-[#e06c75] shrink-0'
+                          : hasClipInputs
+                            ? 'text-[#aec6cf] shrink-0'
+                            : 'text-[#656e7c] shrink-0'
+                      }
+                    />
+                    <input
+                      id="clipStartInput"
+                      type="text"
+                      maxLength={8}
+                      value={clipStartInput}
+                      onChange={(e) => setClipStartInput(formatClipTimeInput(e.target.value))}
+                      onBlur={() => {
+                        const sec = parseFlexibleTimeToSeconds(clipStartInput);
+                        if (sec !== null) setClipStartInput(formatSecondsCanonical(sec));
+                      }}
+                      placeholder="0:00"
+                      aria-label="Clip start time"
+                      className="w-[54px] bg-transparent border-none text-[12px] text-[#eceef2] placeholder:text-[#656e7c] tabular-nums text-center outline-none py-1"
+                    />
+                    <span className="text-[11px] text-[#4f5663]">–</span>
+                    <input
+                      id="clipEndInput"
+                      type="text"
+                      maxLength={8}
+                      value={clipEndInput}
+                      onChange={(e) => setClipEndInput(formatClipTimeInput(e.target.value))}
+                      onBlur={() => {
+                        const sec = parseFlexibleTimeToSeconds(clipEndInput);
+                        if (sec !== null) setClipEndInput(formatSecondsCanonical(sec));
+                      }}
+                      placeholder="0:00"
+                      aria-label="Clip end time"
+                      className="w-[54px] bg-transparent border-none text-[12px] text-[#eceef2] placeholder:text-[#656e7c] tabular-nums text-center outline-none py-1"
+                    />
+                    {hasClipInputs && (
+                      <button
+                        type="button"
+                        onClick={clearClipRange}
+                        className="mm-icon-btn w-5 h-5"
+                        title="Clear clip range"
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
 
               {/* Multi-File Dropzone & Staged Chips */}
@@ -592,12 +693,14 @@ export const BottomDock: React.FC = () => {
                             )}
                             {job.status === 'running' && (
                               <span className="tabular-nums text-[#aec6cf] shrink-0">
+                                {job.detail ? `${job.detail} ` : 'Downloading... '}
                                 {Math.round(job.progress)}%
                               </span>
                             )}
                             {job.status === 'transcoding' && (
                               <span className="tabular-nums text-[#e5c07b] shrink-0">
-                                Transcoding {Math.round(job.progress)}%
+                                {job.detail ? `${job.detail} ` : 'Transcoding... '}
+                                {Math.round(job.progress)}%
                               </span>
                             )}
                             {job.status === 'error' && job.detail && (

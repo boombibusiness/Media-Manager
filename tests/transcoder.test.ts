@@ -107,9 +107,21 @@ describe('After Effects transcoder service (transcoder.ts)', () => {
     expect(unicodeArgs).toContain(unicodeOut);
   });
 
-  it('parses ffmpeg -progress pipe:1 microsecond timestamps into percentages', () => {
+  it('parses ffmpeg -progress pipe:1 microsecond timestamps and CR/LF multi-tick chunks', () => {
     expect(parseFfmpegProgressPercent('frame=100\nout_time_us=50000000\n', 100)).toBe(50);
     expect(parseFfmpegProgressPercent('out_time_us=120000000\n', 100)).toBe(99);
+    // Picks the latest tick when multiple CR/LF progress updates arrive in one buffer
+    expect(
+      parseFfmpegProgressPercent(
+        'out_time_us=5000000\r\nout_time_us=10000000\rout_time_us=15000000\r\n',
+        20
+      )
+    ).toBe(75);
+    // Ignores negative initial out_time_us values from ffmpeg
+    expect(parseFfmpegProgressPercent('out_time_us=-577014\n', 20)).toBeNull();
+    // Handles out_time=HH:MM:SS.xx and time=HH:MM:SS.xx formats
+    expect(parseFfmpegProgressPercent('out_time=00:00:08.000000\n', 20)).toBe(40);
+    expect(parseFfmpegProgressPercent('frame=45 fps=30 time=00:00:12.00\r', 20)).toBe(60);
     expect(parseFfmpegProgressPercent('speed=2.1x\n', 100)).toBeNull();
     expect(parseFfmpegProgressPercent('out_time_us=1000000\n', 0)).toBeNull();
   });

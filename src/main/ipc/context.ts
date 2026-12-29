@@ -1,5 +1,6 @@
 import type { BrowserWindow } from 'electron';
 import type {
+  EngineVersionsPayload,
   GlobalBin,
   JobUpdateEvent,
   LogMessageEvent,
@@ -31,4 +32,6 @@ export interface MainContext {
   getBinsWithStats: (forceRefresh?: boolean | string) => Promise<GlobalBin[]>;
   syncWatchersForBins: () => Promise<void>;
   checkForUpdates: (force?: boolean) => Promise<UpdateInfo>;
+  getEngineVersions: () => Promise<EngineVersionsPayload>;
+  updateEngines: () => Promise<EngineVersionsPayload>;
 }

@@ -23,6 +23,7 @@ import {
   type CropRect,
 } from '../../../shared/cutout-math';
 import { useAppStore, type RemoveBgJobItem } from '../../store/useAppStore';
+import { useBackdropDismiss } from '../../utils/useBackdropDismiss';
 
 interface BeforeAfterModalProps {
   job: RemoveBgJobItem | null;
@@ -188,6 +189,7 @@ function hitTestCropRect(
 export const BeforeAfterModal: React.FC<BeforeAfterModalProps> = ({ job, onClose }) => {
   const pushToast = useAppStore((s) => s.pushToast);
   const markRemoveBgJobEdited = useAppStore((s) => s.markRemoveBgJobEdited);
+  const backdropDismiss = useBackdropDismiss(onClose);
 
   const [mode, setMode] = useState<ModalMode>('compare');
   const [split, setSplit] = useState(50);
@@ -1244,7 +1246,7 @@ export const BeforeAfterModal: React.FC<BeforeAfterModalProps> = ({ job, onClose
   const handleScale = `scale(${1 / zoom})`;
 
   return (
-    <div className="mm-backdrop z-50 p-5" onClick={onClose}>
+    <div className="mm-backdrop z-50 p-5" {...backdropDismiss}>
       <div
         onClick={(e) => e.stopPropagation()}
         className="w-[1060px] max-w-[94vw] h-[88vh] max-h-[92vh] rounded-xl bg-[#131518] border border-[#242830] shadow-2xl flex flex-col overflow-hidden"

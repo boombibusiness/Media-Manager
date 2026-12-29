@@ -1,6 +1,6 @@
 import { clipboard, ipcMain, shell } from 'electron';
 import { IPC } from '../../shared/channels';
-import type { ActionResult, UpdateInfo } from '../../shared/types';
+import type { ActionResult, EngineVersionsPayload, UpdateInfo } from '../../shared/types';
 import { validateExternalUrl } from '../services/paths';
 import type { MainContext } from './context';
 
@@ -39,4 +39,14 @@ export function registerSystemIpc(ctx: MainContext): void {
   );
 
   ipcMain.handle(IPC.SYSTEM_GET_APP_VERSION, async (): Promise<string> => ctx.appVersion);
+
+  ipcMain.handle(
+    IPC.SYSTEM_GET_ENGINE_VERSIONS,
+    async (): Promise<EngineVersionsPayload> => ctx.getEngineVersions()
+  );
+
+  ipcMain.handle(
+    IPC.SYSTEM_UPDATE_ENGINES,
+    async (): Promise<EngineVersionsPayload> => ctx.updateEngines()
+  );
 }

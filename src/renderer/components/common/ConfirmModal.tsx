@@ -1,10 +1,12 @@
 import React, { useEffect } from 'react';
 import { AlertTriangle, HelpCircle } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useBackdropDismiss } from '../../utils/useBackdropDismiss';
 
 export const ConfirmModal: React.FC = () => {
   const confirmModal = useAppStore((s) => s.confirmModal);
   const closeConfirm = useAppStore((s) => s.closeConfirm);
+  const backdropDismiss = useBackdropDismiss(closeConfirm);
 
   useEffect(() => {
     if (!confirmModal) return;
@@ -24,7 +26,7 @@ export const ConfirmModal: React.FC = () => {
   };
 
   return (
-    <div className="mm-backdrop z-50" onClick={closeConfirm}>
+    <div className="mm-backdrop z-50" {...backdropDismiss}>
       <div
         onClick={(e) => e.stopPropagation()}
         className="w-[380px] max-w-[90vw] rounded-xl bg-[#131518] border border-[#242830] p-6 shadow-2xl"

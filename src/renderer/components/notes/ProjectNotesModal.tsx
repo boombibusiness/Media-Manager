@@ -1,9 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Clock, ExternalLink, GripVertical, Plus, StickyNote, X } from 'lucide-react';
-import type { ProjectNotesData, TimestampTab } from '../../../shared/types';
-import { useAppStore } from '../../store/useAppStore';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Clock, ExternalLink, GripVertical, Pencil, Plus, StickyNote, X } from 'lucide-react';
+import type { ProjectNotesData, TimestampItem, TimestampTab } from '../../../shared/types';
 import {
-  buildTimestampUrl,
+  buildPlatformTimestampUrl,
+  inspectTimestampSourceUrl,
+} from '../../../shared/clip-range';
+import { useAppStore } from '../../store/useAppStore';
+import { useBackdropDismiss } from '../../utils/useBackdropDismiss';
+import {
   formatTimestampInput,
   secondsToTimestamp,
   timeToSeconds,
@@ -15,10 +19,23 @@ import {
   type DropPosition,
 } from '../../utils/drag';
 
+const SAVE_DEBOUNCE_MS = 350;
+
+function summarizeNotesMeta(notes: ProjectNotesData): {
+  hasText: boolean;
+  timestampCount: number;
+} {
+  return {
+    hasText: Boolean(notes.text?.trim()),
+    timestampCount: notes.tabs.reduce((sum, t) => sum + (t.timestamps?.length ?? 0), 0),
+  };
+}
+
 export const ProjectNotesModal: React.FC = () => {
   const showNotesModal = useAppStore((s) => s.showNotesModal);
   const setShowNotesModal = useAppStore((s) => s.setShowNotesModal);
   const activeProject = useAppStore((s) => s.activeProject);
+  const setActiveProjectNotesMeta = useAppStore((s) => s.setActiveProjectNotesMeta);
   const openConfirm = useAppStore((s) => s.openConfirm);
   const pushLog = useAppStore((s) => s.pushLog);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -29,28 +46,64 @@ export const ProjectNotesModal: React.FC = () => {
   const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
   const [renameTabValue, setRenameTabValue] = useState('');
 
+  // Inline timestamp edit state
+  const [editingTsId, setEditingTsId] = useState<string | null>(null);
+  const [editTsTime, setEditTsTime] = useState('');
+  const [editTsNote, setEditTsNote] = useState('');
+
   const [draggedTsId, setDraggedTsId] = useState<string | null>(null);
   const [hoverTarget, setHoverTarget] = useState<{ id: string; pos: DropPosition } | null>(null);
+
+  // Debounced disk persistence refs (always flushed on close or unmount)
+  const saveTimerRef = useRef<number | null>(null);
+  const pendingSaveRef = useRef<{ projectPath: string; payload: ProjectNotesData } | null>(null);
+
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    if (pending) {
+      pendingSaveRef.current = null;
+      window.api.saveProjectNotes(pending.projectPath, pending.payload);
+    }
+  }, []);
+
+  const handleClose = useCallback(() => {
+    flushPendingSave();
+    setEditingTsId(null);
+    setRenamingTabId(null);
+    setShowNotesModal(false);
+  }, [flushPendingSave, setShowNotesModal]);
+
+  const backdropDismiss = useBackdropDismiss(handleClose);
 
   useEffect(() => {
     if (!showNotesModal || !activeProject) return;
     let cancelled = false;
     window.api.getProjectNotes(activeProject.path).then((loaded) => {
-      if (!cancelled) setData(loaded);
+      if (!cancelled) {
+        setData(loaded);
+        setActiveProjectNotesMeta(summarizeNotesMeta(loaded));
+      }
     });
     return () => {
       cancelled = true;
+      flushPendingSave();
     };
-  }, [showNotesModal, activeProject]);
+  }, [showNotesModal, activeProject, setActiveProjectNotesMeta, flushPendingSave]);
 
   useEffect(() => {
     if (!showNotesModal) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !renamingTabId) setShowNotesModal(false);
+      if (e.key === 'Escape' && !renamingTabId && !editingTsId) {
+        handleClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [showNotesModal, renamingTabId, setShowNotesModal]);
+  }, [showNotesModal, renamingTabId, editingTsId, handleClose]);
 
   const activeTab: TimestampTab | null = useMemo(() => {
     if (!data) return null;
@@ -59,17 +112,41 @@ export const ProjectNotesModal: React.FC = () => {
 
   if (!showNotesModal || !activeProject || !data || !activeTab) return null;
 
-  const persist = (next: ProjectNotesData) => {
+  const persistImmediate = (next: ProjectNotesData) => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingSaveRef.current = null;
     setData(next);
+    setActiveProjectNotesMeta(summarizeNotesMeta(next));
     window.api.saveProjectNotes(activeProject.path, next);
   };
 
-  const updateActiveTab = (updater: (tab: TimestampTab) => TimestampTab) => {
+  const persistDebounced = (next: ProjectNotesData) => {
+    setData(next);
+    setActiveProjectNotesMeta(summarizeNotesMeta(next));
+    pendingSaveRef.current = { projectPath: activeProject.path, payload: next };
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      const pending = pendingSaveRef.current;
+      if (pending) {
+        pendingSaveRef.current = null;
+        window.api.saveProjectNotes(pending.projectPath, pending.payload);
+      }
+    }, SAVE_DEBOUNCE_MS);
+  };
+
+  const updateActiveTab = (updater: (tab: TimestampTab) => TimestampTab, debounced = false) => {
     const next: ProjectNotesData = {
       ...data,
       tabs: data.tabs.map((t) => (t.id === activeTab.id ? updater(t) : t)),
     };
-    persist(next);
+    if (debounced) persistDebounced(next);
+    else persistImmediate(next);
   };
 
   const handleAddTab = () => {
@@ -80,7 +157,8 @@ export const ProjectNotesModal: React.FC = () => {
       sort: 'chrono',
       timestamps: [],
     };
-    persist({
+    setEditingTsId(null);
+    persistImmediate({
       ...data,
       tabs: [...data.tabs, newTab],
       activeTabId: newTab.id,
@@ -100,7 +178,8 @@ export const ProjectNotesModal: React.FC = () => {
         },
       ];
     }
-    persist({
+    setEditingTsId(null);
+    persistImmediate({
       ...data,
       tabs: remaining,
       activeTabId: data.activeTabId === tabId ? remaining[0].id : data.activeTabId,
@@ -109,7 +188,7 @@ export const ProjectNotesModal: React.FC = () => {
 
   const finishTabRename = (tabId: string, fallbackName: string) => {
     const trimmed = renameTabValue.trim() || fallbackName;
-    persist({
+    persistImmediate({
       ...data,
       tabs: data.tabs.map((t) => (t.id === tabId ? { ...t, name: trimmed } : t)),
     });
@@ -137,7 +216,7 @@ export const ProjectNotesModal: React.FC = () => {
       return;
     }
     const normalized = secondsToTimestamp(sec) ?? rawTime;
-    const newItem = {
+    const newItem: TimestampItem = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       time: normalized,
       note: noteInput.trim(),
@@ -150,8 +229,34 @@ export const ProjectNotesModal: React.FC = () => {
     setNoteInput('');
   };
 
+  const startEditTimestamp = (item: TimestampItem) => {
+    const displayTime = secondsToTimestamp(timeToSeconds(item.time)) ?? item.time;
+    setEditingTsId(item.id);
+    setEditTsTime(displayTime);
+    setEditTsNote(item.note);
+  };
+
+  const commitEditTimestamp = () => {
+    if (!editingTsId) return;
+    const rawTime = editTsTime.trim();
+    const sec = timeToSeconds(rawTime);
+    if (!rawTime || sec === null) {
+      pushToast('Enter a valid timestamp like 0:30 or 1:02:34', 'warn');
+      return;
+    }
+    const normalized = secondsToTimestamp(sec) ?? rawTime;
+    const targetId = editingTsId;
+    updateActiveTab((tab) => ({
+      ...tab,
+      timestamps: tab.timestamps.map((item) =>
+        item.id === targetId ? { ...item, time: normalized, note: editTsNote.trim() } : item
+      ),
+    }));
+    setEditingTsId(null);
+  };
+
   const handleOpenTimestamp = async (time: string) => {
-    const url = buildTimestampUrl(activeTab.sourceUrl, time);
+    const url = buildPlatformTimestampUrl(activeTab.sourceUrl, time);
     if (!url) return;
     const res = await window.api.openExternal(url);
     if (!res.ok && res.error) pushLog(res.error, 'warn');
@@ -163,17 +268,15 @@ export const ProjectNotesModal: React.FC = () => {
     : [...activeTab.timestamps].sort(
         (a, b) => (timeToSeconds(a.time) ?? 0) - (timeToSeconds(b.time) ?? 0)
       );
-  const hasSource = Boolean(activeTab.sourceUrl.trim());
+
+  const sourceInfo = inspectTimestampSourceUrl(activeTab.sourceUrl);
+  const canJumpTimestamp = sourceInfo.validUrl && sourceInfo.supportsTimestamp;
 
   return (
-    <div
-      id="notesModal"
-      className="mm-backdrop z-40"
-      onClick={() => setShowNotesModal(false)}
-    >
+    <div id="notesModal" className="mm-backdrop z-40" {...backdropDismiss}>
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-[560px] max-w-[92vw] max-h-[88vh] rounded-xl bg-[#131518] border border-[#242830] shadow-2xl flex flex-col overflow-hidden"
+        className="w-[580px] max-w-[92vw] max-h-[88vh] rounded-xl bg-[#131518] border border-[#242830] shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-[#242830] flex items-center justify-between">
@@ -183,11 +286,7 @@ export const ProjectNotesModal: React.FC = () => {
               Project notes — {activeProject.name}
             </h3>
           </div>
-          <button
-            type="button"
-            className="mm-icon-btn"
-            onClick={() => setShowNotesModal(false)}
-          >
+          <button type="button" className="mm-icon-btn" onClick={handleClose}>
             <X size={15} />
           </button>
         </div>
@@ -202,7 +301,7 @@ export const ProjectNotesModal: React.FC = () => {
               id="projectNotesText"
               placeholder="Free-form notes for this project..."
               value={data.text}
-              onChange={(e) => persist({ ...data, text: e.target.value })}
+              onChange={(e) => persistDebounced({ ...data, text: e.target.value })}
               className="mm-input h-[90px] resize-y text-[12.5px]"
             />
           </div>
@@ -238,7 +337,8 @@ export const ProjectNotesModal: React.FC = () => {
                     title="Click to select, double-click to rename"
                     onClick={() => {
                       if (data.activeTabId !== tab.id) {
-                        persist({ ...data, activeTabId: tab.id });
+                        setEditingTsId(null);
+                        persistImmediate({ ...data, activeTabId: tab.id });
                       }
                     }}
                     className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] border cursor-pointer whitespace-nowrap select-none transition-colors ${
@@ -307,16 +407,30 @@ export const ProjectNotesModal: React.FC = () => {
               </button>
             </div>
 
-            <input
-              type="text"
-              id="notesSourceUrl"
-              placeholder="Source video URL (optional — makes timestamps clickable)"
-              value={activeTab.sourceUrl}
-              onChange={(e) =>
-                updateActiveTab((tab) => ({ ...tab, sourceUrl: e.target.value }))
-              }
-              className="mm-input text-[12px]"
-            />
+            <div className="flex flex-col gap-1">
+              <input
+                type="text"
+                id="notesSourceUrl"
+                placeholder="Source video URL (YouTube, Twitch, or Vimeo — makes timestamps clickable)"
+                value={activeTab.sourceUrl}
+                onChange={(e) =>
+                  updateActiveTab((tab) => ({ ...tab, sourceUrl: e.target.value }), true)
+                }
+                className={`mm-input text-[12px] ${
+                  !sourceInfo.empty && !sourceInfo.validUrl ? '!border-[#e5c07b]/60' : ''
+                }`}
+              />
+              {!sourceInfo.empty && !sourceInfo.validUrl && (
+                <div className="text-[11px] text-[#e5c07b]">
+                  Enter a valid URL (e.g., https://youtu.be/...) to enable clickable timestamps.
+                </div>
+              )}
+              {sourceInfo.validUrl && !sourceInfo.supportsTimestamp && (
+                <div className="text-[11px] text-[#656e7c]">
+                  Clickable jump links support YouTube, Twitch, and Vimeo URLs.
+                </div>
+              )}
+            </div>
 
             <div className="flex items-center gap-2">
               <input
@@ -358,7 +472,7 @@ export const ProjectNotesModal: React.FC = () => {
 
             <div
               id="timestampList"
-              className="flex flex-col gap-1.5 max-h-[190px] overflow-y-auto"
+              className="flex flex-col gap-1.5 max-h-[210px] overflow-y-auto"
             >
               {displayedTimestamps.length === 0 ? (
                 <div className="text-[12px] text-[#656e7c] py-3 text-center">
@@ -367,10 +481,66 @@ export const ProjectNotesModal: React.FC = () => {
               ) : (
                 displayedTimestamps.map((t) => {
                   const displayTime = secondsToTimestamp(timeToSeconds(t.time)) ?? t.time;
+                  const isEditingRow = editingTsId === t.id;
                   const dragClass =
                     hoverTarget && hoverTarget.id === t.id
                       ? dropPositionToClass(hoverTarget.pos, false)
                       : '';
+
+                  if (isEditingRow) {
+                    return (
+                      <div
+                        key={t.id}
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#101215] border border-[#aec6cf]/45"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          maxLength={8}
+                          value={editTsTime}
+                          onChange={(e) => setEditTsTime(formatTimestampInput(e.target.value))}
+                          onBlur={() => {
+                            const sec = timeToSeconds(editTsTime);
+                            if (sec !== null) {
+                              setEditTsTime(secondsToTimestamp(sec) ?? editTsTime);
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitEditTimestamp();
+                            if (e.key === 'Escape') setEditingTsId(null);
+                          }}
+                          className="mm-input w-[76px] py-1 px-1.5 text-[12px] tabular-nums text-center shrink-0"
+                        />
+                        <input
+                          type="text"
+                          value={editTsNote}
+                          placeholder="Note"
+                          onChange={(e) => setEditTsNote(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitEditTimestamp();
+                            if (e.key === 'Escape') setEditingTsId(null);
+                          }}
+                          className="mm-input flex-1 py-1 px-2 text-[12px]"
+                        />
+                        <button
+                          type="button"
+                          className="mm-icon-btn w-6 h-6 text-[#6ec498]"
+                          title="Save changes (Enter)"
+                          onClick={commitEditTimestamp}
+                        >
+                          <Check size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="mm-icon-btn w-6 h-6"
+                          title="Cancel (Esc)"
+                          onClick={() => setEditingTsId(null)}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    );
+                  }
 
                   return (
                     <div
@@ -414,13 +584,17 @@ export const ProjectNotesModal: React.FC = () => {
                         setDraggedTsId(null);
                         setHoverTarget(null);
                       }}
-                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#1a1d21] border border-[#242830] ${
+                      className={`group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#1a1d21] border border-[#242830] ${
                         isCustom ? 'cursor-grab active:cursor-grabbing' : ''
                       } ${dragClass}`}
                     >
-                      <div className="flex items-center gap-2 min-w-0 text-[12.5px]">
+                      <div
+                        className="flex items-center gap-2 min-w-0 flex-1 text-[12.5px]"
+                        onDoubleClick={() => startEditTimestamp(t)}
+                        title="Double-click to edit"
+                      >
                         {isCustom && <GripVertical size={12} className="text-[#4a515d] shrink-0" />}
-                        {hasSource ? (
+                        {canJumpTimestamp ? (
                           <a
                             href="#"
                             onClick={(e) => {
@@ -440,19 +614,29 @@ export const ProjectNotesModal: React.FC = () => {
                         <span className="text-[#d4d8e0] truncate">{t.note}</span>
                       </div>
 
-                      <button
-                        type="button"
-                        className="mm-icon-btn danger w-6 h-6"
-                        title="Remove timestamp"
-                        onClick={() =>
-                          updateActiveTab((tab) => ({
-                            ...tab,
-                            timestamps: tab.timestamps.filter((x) => x.id !== t.id),
-                          }))
-                        }
-                      >
-                        <X size={12} />
-                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          className="mm-icon-btn w-6 h-6 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+                          title="Edit timestamp"
+                          onClick={() => startEditTimestamp(t)}
+                        >
+                          <Pencil size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="mm-icon-btn danger w-6 h-6"
+                          title="Remove timestamp"
+                          onClick={() =>
+                            updateActiveTab((tab) => ({
+                              ...tab,
+                              timestamps: tab.timestamps.filter((x) => x.id !== t.id),
+                            }))
+                          }
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
                     </div>
                   );
                 })
@@ -463,11 +647,7 @@ export const ProjectNotesModal: React.FC = () => {
 
         {/* Footer */}
         <div className="px-5 py-3 border-t border-[#242830] flex justify-end">
-          <button
-            type="button"
-            className="mm-btn mm-btn-accent px-5"
-            onClick={() => setShowNotesModal(false)}
-          >
+          <button type="button" className="mm-btn mm-btn-accent px-5" onClick={handleClose}>
             Done
           </button>
         </div>

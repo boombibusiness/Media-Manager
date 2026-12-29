@@ -12,8 +12,9 @@ export interface MediaIdentity {
   extractor: string;
   mediaId: string;
   itemIndex: string | null;
-  key: string; // e.g. "youtube:oisci5gtDCU" or "tiktok:7582157716227886358:2"
-  baseKey: string; // post-level key without itemIndex e.g. "tiktok:7582157716227886358"
+  clipKeySuffix: string | null;
+  key: string; // e.g. "youtube:oisci5gtDCU" or "youtube:oisci5gtDCU@00-30_01-00"
+  baseKey: string; // post-level key without itemIndex or clip suffix
   normalizedUrl: string;
 }
 
@@ -23,6 +24,7 @@ export interface DownloadArchiveEntry {
   extractor: string;
   mediaId: string;
   itemIndex?: string | null;
+  clipKeySuffix?: string | null;
   normalizedUrl: string;
   filePath: string;
   fileName: string;
@@ -42,7 +44,28 @@ function matchesHost(hostname: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
 }
 
-export function extractMediaIdentity(rawUrl: string, isolate = false): MediaIdentity {
+function withClipKey(identity: Omit<MediaIdentity, 'clipKeySuffix'>, clipKeySuffix?: string | null): MediaIdentity {
+  const cleanClip = clipKeySuffix && clipKeySuffix.trim() ? clipKeySuffix.trim() : null;
+  return {
+    ...identity,
+    clipKeySuffix: cleanClip,
+    key: cleanClip ? `${identity.key}@${cleanClip}` : identity.key,
+  };
+}
+
+export function extractMediaIdentity(
+  rawUrl: string,
+  isolate = false,
+  clipKeySuffix?: string | null
+): MediaIdentity {
+  const base = extractBaseMediaIdentity(rawUrl, isolate);
+  return withClipKey(base, clipKeySuffix);
+}
+
+function extractBaseMediaIdentity(
+  rawUrl: string,
+  isolate = false
+): Omit<MediaIdentity, 'clipKeySuffix'> {
   const trimmed = (rawUrl || '').trim();
   let parsed: URL | null = null;
   try {
@@ -264,8 +287,13 @@ export class DownloadArchiveStore {
     targetDir: string;
     projectPath?: string;
     isolate?: boolean;
+    clipKeySuffix?: string | null;
   }): Promise<void> {
-    const identity = extractMediaIdentity(params.url, Boolean(params.isolate));
+    const identity = extractMediaIdentity(
+      params.url,
+      Boolean(params.isolate),
+      params.clipKeySuffix
+    );
     const resolvedFile = path.resolve(params.filePath);
     const entry: DownloadArchiveEntry = {
       id: `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -273,6 +301,7 @@ export class DownloadArchiveStore {
       extractor: identity.extractor,
       mediaId: identity.mediaId,
       itemIndex: identity.itemIndex,
+      clipKeySuffix: identity.clipKeySuffix,
       normalizedUrl: identity.normalizedUrl,
       filePath: resolvedFile,
       fileName: path.basename(resolvedFile),
@@ -299,15 +328,34 @@ export class DownloadArchiveStore {
     projectPath?: string;
     scope: DuplicateScope;
     isolate?: boolean;
+    clipKeySuffix?: string | null;
+    clipFileTag?: string | null;
   }): Promise<DuplicateCheckResult> {
-    const { url, customName, targetDir, projectPath, scope, isolate = false } = params;
-    const identity = extractMediaIdentity(url, isolate);
+    const {
+      url,
+      customName,
+      targetDir,
+      projectPath,
+      scope,
+      isolate = false,
+      clipKeySuffix = null,
+      clipFileTag = null,
+    } = params;
+    const identity = extractMediaIdentity(url, isolate, clipKeySuffix);
 
     // Layer 1: Check persisted download archive within configured scope
     for (const entry of this.entries) {
       let keyMatches = false;
+      const entryHasClip = Boolean(entry.clipKeySuffix) || entry.key.includes('@');
 
-      if (identity.itemIndex) {
+      if (identity.clipKeySuffix) {
+        // Clipped download: match ONLY the exact same clipped segment key so different clips
+        // from the same video never trigger false duplicate prompts.
+        keyMatches = entry.key === identity.key;
+      } else if (entryHasClip) {
+        // Full-video download should not collide with a previously clipped segment.
+        keyMatches = false;
+      } else if (identity.itemIndex) {
         // Isolated slide/item: match exact slide key (e.g. tiktok:id:2) OR a full-post download (tiktok:id),
         // NEVER a different isolated slide (tiktok:id:3).
         keyMatches = entry.key === identity.key || entry.key === identity.baseKey;
@@ -349,12 +397,13 @@ export class DownloadArchiveStore {
       }
     }
 
-    // Layer 2: Check local targetDir for matching customName or mediaId (respecting itemIndex when isolated)
+    // Layer 2: Check local targetDir for matching customName or mediaId (respecting itemIndex & clip range)
     const localMatch = await this.findLocalFileMatch(
       targetDir,
       identity.mediaId,
       identity.itemIndex,
-      customName
+      customName,
+      clipFileTag
     );
     if (localMatch) {
       return { isDuplicate: true, match: localMatch };
@@ -367,7 +416,8 @@ export class DownloadArchiveStore {
     targetDir: string,
     mediaId: string,
     itemIndex: string | null,
-    customName?: string
+    customName?: string,
+    clipFileTag?: string | null
   ): Promise<DuplicateMatch | null> {
     if (!targetDir || !fs.existsSync(targetDir)) return null;
 
@@ -380,6 +430,7 @@ export class DownloadArchiveStore {
 
     const cleanCustom = customName ? sanitizeCustomName(customName).toLowerCase() : '';
     const lowerId = mediaId && mediaId.length >= 6 ? mediaId.toLowerCase() : '';
+    const lowerClipTag = clipFileTag ? clipFileTag.toLowerCase() : '';
 
     for (const entry of files) {
       if (!entry.isFile()) continue;
@@ -394,18 +445,27 @@ export class DownloadArchiveStore {
           matched = lowerStem === cleanCustom || lowerStem === `${cleanCustom}_1`;
         }
       } else if (lowerId) {
-        if (itemIndex) {
+        if (lowerClipTag) {
+          // Clipped download: match ONLY local files carrying the same mediaId AND same clip tag
+          matched = lowerName.includes(lowerId) && lowerName.includes(lowerClipTag);
+        } else if (itemIndex) {
           // Only match the exact isolated slide/item index (e.g. tiktok_ID_2.jpg, NOT tiktok_ID_3.jpg)
           matched =
             lowerName.includes(`_${lowerId}_${itemIndex}.`) ||
             lowerName.includes(`_${lowerId}_${itemIndex}_`) ||
             lowerStem === `${lowerId}_${itemIndex}`;
         } else {
-          matched =
-            lowerName.includes(`_${lowerId}.`) ||
-            lowerName.includes(`_${lowerId}_`) ||
-            lowerName.includes(`[${lowerId}]`) ||
-            lowerStem === lowerId;
+          // Full-video download should not false-match an already-clipped segment file like `_[00-30_01-00]`
+          const isClippedLocalFile = /_\[\d{2}-\d{2}(?:-\d{2})?_(?:\d{2}-\d{2}(?:-\d{2})?|end)\]/.test(
+            lowerName
+          );
+          if (!isClippedLocalFile) {
+            matched =
+              lowerName.includes(`_${lowerId}.`) ||
+              lowerName.includes(`_${lowerId}_`) ||
+              lowerName.includes(`[${lowerId}]`) ||
+              lowerStem === lowerId;
+          }
         }
       }
 

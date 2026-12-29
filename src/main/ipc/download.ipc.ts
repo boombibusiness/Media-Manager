@@ -2,6 +2,7 @@ import { ipcMain } from 'electron';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { IPC } from '../../shared/channels';
+import { parseClipRange } from '../../shared/clip-range';
 import type {
   ActionResult,
   DownloadRequest,
@@ -62,6 +63,9 @@ export function registerDownloadIpc(ctx: MainContext): void {
         ? await resolveTikTokRedirectUrl(rawUrl)
         : rawUrl;
 
+      const parsedClip = parseClipRange(req.clipStart, req.clipEnd);
+      const clipRange = parsedClip.ok ? parsedClip.range : null;
+
       return ctx.archive.checkDuplicate({
         url: urlToCheck,
         customName: req.customName,
@@ -69,6 +73,8 @@ export function registerDownloadIpc(ctx: MainContext): void {
         projectPath: req.isAbsolute ? '' : req.activeProjectFolder,
         scope: settings.duplicateScope || 'project',
         isolate: settings.isolate,
+        clipKeySuffix: clipRange?.keySuffix ?? null,
+        clipFileTag: clipRange?.fileTag ?? null,
       });
     }
   );

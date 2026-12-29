@@ -168,21 +168,48 @@ export function buildFfmpegArgs(
 }
 
 export function parseFfmpegProgressPercent(chunk: string, durationSec: number): number | null {
-  if (!durationSec || durationSec <= 0) return null;
+  if (!durationSec || durationSec <= 0 || !chunk) return null;
 
-  const usMatch = chunk.match(/out_time_us=(\d+)/);
-  if (usMatch) {
-    const outSec = parseInt(usMatch[1], 10) / 1_000_000;
-    return Math.max(0, Math.min(99, Math.round((outSec / durationSec) * 100)));
+  const lines = chunk.split(/[\r\n]+/);
+  let latestPct: number | null = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const usMatch = line.match(/out_time_us=(-?\d+)/);
+    if (usMatch) {
+      const us = parseInt(usMatch[1], 10);
+      if (Number.isFinite(us) && us >= 0) {
+        const outSec = us / 1_000_000;
+        latestPct = Math.max(0, Math.min(99, Math.round((outSec / durationSec) * 100)));
+      }
+      continue;
+    }
+
+    const msMatch = line.match(/out_time_ms=(-?\d+)/);
+    if (msMatch) {
+      const ms = parseInt(msMatch[1], 10);
+      if (Number.isFinite(ms) && ms >= 0) {
+        const outSec = ms / 1_000_000;
+        latestPct = Math.max(0, Math.min(99, Math.round((outSec / durationSec) * 100)));
+      }
+      continue;
+    }
+
+    const timeMatch = line.match(/(?:out_time|time)=(\d+):(\d+):(\d+(?:\.\d+)?)/);
+    if (timeMatch) {
+      const sec =
+        parseInt(timeMatch[1], 10) * 3600 +
+        parseInt(timeMatch[2], 10) * 60 +
+        parseFloat(timeMatch[3]);
+      if (Number.isFinite(sec) && sec >= 0) {
+        latestPct = Math.max(0, Math.min(99, Math.round((sec / durationSec) * 100)));
+      }
+    }
   }
 
-  const msMatch = chunk.match(/out_time_ms=(\d+)/);
-  if (msMatch) {
-    const outSec = parseInt(msMatch[1], 10) / 1_000_000;
-    return Math.max(0, Math.min(99, Math.round((outSec / durationSec) * 100)));
-  }
-
-  return null;
+  return latestPct;
 }
 
 export async function probeVideoFile(
@@ -245,7 +272,10 @@ function runFfmpegOnce(
     });
 
     proc.stderr?.on('data', (d: Buffer) => {
-      stderr += d.toString('utf8');
+      const text = d.toString('utf8');
+      stderr += text;
+      const pct = parseFfmpegProgressPercent(text, durationSec);
+      if (pct !== null) onProgress?.(pct);
     });
 
     proc.on('error', (err) => {
@@ -302,7 +332,7 @@ export async function transcodeVideoForAE(
   const tempOutputPath = path.join(parsed.dir, `${parsed.name}.mm_tmp_${Date.now()}${ext}`);
   const codecLabel = codec === 'prores_422_lt' ? 'ProRes 422 LT' : 'H.264 High';
 
-  deps.onTranscodeStart?.(`Transcoding ${probe.codec.toUpperCase()} -> ${codecLabel}`);
+  deps.onTranscodeStart?.(`Transcoding (${codecLabel})...`);
   deps.onLog(
     `Transcode check: "${fileName}" is ${probe.codec} ${probe.width}x${probe.height} -> converting to ${codecLabel}...`,
     'warn'

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useBackdropDismiss } from '../../utils/useBackdropDismiss';
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 8;
@@ -8,6 +9,7 @@ const MAX_ZOOM = 8;
 export const ImageLightbox: React.FC = () => {
   const lightboxImage = useAppStore((s) => s.lightboxImage);
   const setLightboxImage = useAppStore((s) => s.setLightboxImage);
+  const backdropDismiss = useBackdropDismiss(() => setLightboxImage(null));
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -148,7 +150,7 @@ export const ImageLightbox: React.FC = () => {
   return (
     <div
       className="mm-backdrop z-50 flex-col p-6 select-none"
-      onClick={() => setLightboxImage(null)}
+      {...backdropDismiss}
     >
       {/* Top Floating Controls */}
       <div

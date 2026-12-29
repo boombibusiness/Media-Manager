@@ -13,6 +13,7 @@ import type {
   JobUpdateEvent,
   LogMessageEvent,
 } from '../../shared/types';
+import { parseClipRange, type NormalizedClipRange } from '../../shared/clip-range';
 import {
   getBundledBinDir,
   getUniqueFilePath,
@@ -24,7 +25,13 @@ import { ProcessRegistry } from './process-registry';
 import { extractZipStreaming } from './archive';
 import { shouldExtractZip, transferFileStreaming } from './transfer';
 import { DownloadArchiveStore } from './duplicates';
-import { transcodeVideoForAE } from './transcoder';
+import {
+  getTranscodeExtension,
+  parseFfmpegProgressPercent,
+  probeVideoFile,
+  shouldTranscodeForAE,
+  transcodeVideoForAE,
+} from './transcoder';
 
 export type PlatformKind = 'youtube' | 'tiktok' | 'reddit' | 'twitter' | 'instagram' | 'generic';
 
@@ -49,8 +56,58 @@ export interface RedditMediaItem {
 export type DirSnapshot = Map<string, number>;
 
 const FILE_PRINT_PREFIX = '__MM_FILE__';
+const MIN_VALID_CLIP_BYTES = 4096;
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi']);
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif']);
+
+export function parseFfmpegTimeProgress(
+  chunk: string,
+  targetDurationSec: number | null
+): number | null {
+  if (!targetDurationSec || targetDurationSec <= 0) return null;
+  return parseFfmpegProgressPercent(chunk, targetDurationSec);
+}
+
+function isFfmpegStatusLine(line: string): boolean {
+  return (
+    /(?:^|\s)frame=\s*\d+/.test(line) &&
+    /time=\d+:\d+:\d+/.test(line)
+  ) || /(?:^|\s)size=\s*\d+/.test(line) && /time=\d+:\d+:\d+/.test(line);
+}
+
+export function isClipRangeFailureStderr(stderrText: string): boolean {
+  const lower = stderrText.toLowerCase();
+  return (
+    lower.includes('3436169992') ||
+    lower.includes('-858797336') ||
+    lower.includes('http error 403') ||
+    lower.includes('403 forbidden') ||
+    lower.includes('ffmpeg exited with code') ||
+    lower.includes('unable to download video data') ||
+    lower.includes('invalid data found when processing input')
+  );
+}
+
+function getClipTargetDurationSec(clipRange: NormalizedClipRange | null): number | null {
+  if (!clipRange || clipRange.endSec === null) return null;
+  const start = clipRange.startSec ?? 0;
+  const dur = clipRange.endSec - start;
+  return dur > 0 ? dur : null;
+}
+
+async function moveFileSafe(src: string, dest: string): Promise<void> {
+  await fsp.mkdir(path.dirname(dest), { recursive: true });
+  try {
+    await fsp.rename(src, dest);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EXDEV') {
+      await fsp.copyFile(src, dest);
+      await fsp.unlink(src).catch(() => {});
+    } else {
+      throw err;
+    }
+  }
+}
 
 const HEIGHT_LIMITS: Record<string, number> = {
   '4k': 2160,
@@ -96,6 +153,17 @@ export async function snapshotDirFiles(dirPath: string): Promise<DirSnapshot> {
   return snap;
 }
 
+export function isPartialDownloadArtifact(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return (
+    lower.endsWith('.part') ||
+    lower.includes('.part-frag') ||
+    lower.endsWith('.ytdl') ||
+    lower.includes('.temp.') ||
+    lower.includes('.mm_tmp_')
+  );
+}
+
 export async function detectNewOrUpdatedFiles(
   dirPath: string,
   before: DirSnapshot
@@ -105,8 +173,7 @@ export async function detectNewOrUpdatedFiles(
     const entries = await fsp.readdir(dirPath, { withFileTypes: true });
     for (const entry of entries) {
       if (!entry.isFile()) continue;
-      // Skip temporary partial files
-      if (entry.name.endsWith('.part') || entry.name.endsWith('.ytdl') || entry.name.includes('.mm_tmp_')) {
+      if (isPartialDownloadArtifact(entry.name)) {
         continue;
       }
       const full = path.join(dirPath, entry.name);
@@ -124,6 +191,58 @@ export async function detectNewOrUpdatedFiles(
     // ignore
   }
   return detected;
+}
+
+/**
+ * Removes incomplete/leftover files created since `before` snapshot.
+ * - When `keepPaths` is empty (failed download, e.g. HTTP 403): removes ALL newly created
+ *   files (`.part`, `.part-Frag*`, `.ytdl`, unmerged `.fNNN.*` streams, corrupt stubs).
+ * - When `keepPaths` is non-empty (successful download): removes only stray partial/temp
+ *   artifacts not in `keepPaths`.
+ */
+export async function cleanupLeftoverDownloadFiles(
+  dirPath: string,
+  before: DirSnapshot,
+  keepPaths: ReadonlySet<string> = new Set()
+): Promise<string[]> {
+  const removed: string[] = [];
+  const onlyArtifacts = keepPaths.size > 0;
+
+  try {
+    const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const full = path.join(dirPath, entry.name);
+      const normKey = path.resolve(full).toLowerCase();
+      if (keepPaths.has(normKey)) continue;
+
+      let st: fs.Stats;
+      try {
+        st = await fsp.stat(full);
+      } catch {
+        continue;
+      }
+
+      const prevMtime = before.get(full);
+      const isNewOrModified = prevMtime === undefined || st.mtimeMs > prevMtime + 5;
+      if (!isNewOrModified) continue;
+
+      if (onlyArtifacts && !isPartialDownloadArtifact(entry.name)) {
+        continue;
+      }
+
+      try {
+        await fsp.unlink(full);
+        removed.push(full);
+      } catch {
+        // ignore locked/already removed file
+      }
+    }
+  } catch {
+    // ignore missing dir
+  }
+
+  return removed;
 }
 
 export function isTikTokShortlink(rawUrl: string): boolean {
@@ -285,6 +404,24 @@ export function resolveBrowserArg(value: BrowserOption, homeDir: string = os.hom
   return value;
 }
 
+/**
+ * Returns true when Auto-convert AV1 / VP9 is enabled and covers a high-res (>1080p) preset
+ * (2K/1440p or 4K/2160p), so yt-dlp prioritizes resolution first instead of falling back to 1080p H.264.
+ */
+export function shouldPrioritizeResolutionForPreset(
+  settings: Pick<AppSettings, 'aeTranscodeEnabled' | 'aeTranscodeScope' | 'audioOnly'>,
+  heightCap?: number
+): boolean {
+  if (!settings.aeTranscodeEnabled || settings.audioOnly || !heightCap || heightCap <= 1080) {
+    return false;
+  }
+  const scope = settings.aeTranscodeScope || '4k';
+  if (scope === 'all') return true;
+  if (scope === '2k_4k') return heightCap > 1080;
+  // scope === '4k'
+  return heightCap >= 2160;
+}
+
 export function buildVideoDownloadArgs(settings: AppSettings, preferH264 = true): string[] {
   if (settings.audioOnly) {
     return ['-x', '--audio-format', 'mp3', '--audio-quality', '0'];
@@ -300,12 +437,14 @@ export function buildVideoDownloadArgs(settings: AppSettings, preferH264 = true)
   }
 
   const heightCap = HEIGHT_LIMITS[quality];
+  const prioritizeResolution = shouldPrioritizeResolutionForPreset(settings, heightCap);
 
   if (settings.videoOnly) {
     if (heightCap) {
-      const sel = preferH264
-        ? `bv*[height<=${heightCap}][vcodec^=avc]/bv*[height<=${heightCap}]/w`
-        : `bv*[height<=${heightCap}]/w`;
+      const sel =
+        preferH264 && !prioritizeResolution
+          ? `bv*[height<=${heightCap}][vcodec^=avc]/bv*[height<=${heightCap}]/w`
+          : `bestvideo[height<=${heightCap}]/best[height<=${heightCap}]`;
       return ['-f', sel, '--merge-output-format', 'mp4'];
     }
     if (quality === 'best' && preferH264) {
@@ -315,9 +454,10 @@ export function buildVideoDownloadArgs(settings: AppSettings, preferH264 = true)
   }
 
   if (heightCap) {
-    const sel = preferH264
-      ? `bv*[height<=${heightCap}][vcodec^=avc]+ba[acodec^=mp4a]/bv*[height<=${heightCap}]+ba/b[height<=${heightCap}]/b`
-      : `bv*[height<=${heightCap}]+ba/b[height<=${heightCap}]/b`;
+    const sel =
+      preferH264 && !prioritizeResolution
+        ? `bv*[height<=${heightCap}][vcodec^=avc]+ba[acodec^=mp4a]/bv*[height<=${heightCap}]+ba/b[height<=${heightCap}]/b`
+        : `bestvideo[height<=${heightCap}]+bestaudio/best[height<=${heightCap}]`;
     return ['-f', sel, '--merge-output-format', 'mp4'];
   }
 
@@ -503,7 +643,15 @@ export class DownloaderService {
   }
 
   private getPrintFileArgs(): string[] {
-    return ['--no-simulate', '--print', `after_move:${FILE_PRINT_PREFIX}%(filepath)s`];
+    // --print implies --quiet in yt-dlp, so --progress --newline is required to keep
+    // live download percentage updates streaming (emitted on stderr/stdout).
+    return [
+      '--no-simulate',
+      '--progress',
+      '--newline',
+      '--print',
+      `after_move:${FILE_PRINT_PREFIX}%(filepath)s`,
+    ];
   }
 
   private async prepareCookieArgs(
@@ -534,13 +682,19 @@ export class DownloaderService {
     };
   }
 
-  private emitJobProgress(jobId: string | undefined, percent: number): void {
-    this.callbacks.onProgress(percent, jobId);
+  private emitJobProgress(
+    jobId: string | undefined,
+    percent: number,
+    options?: { status?: 'running' | 'transcoding'; detail?: string }
+  ): void {
+    const clamped = Math.max(0, Math.min(100, percent));
+    this.callbacks.onProgress(clamped, jobId);
     if (jobId) {
       this.callbacks.onJobUpdate({
         jobId,
-        status: percent >= 100 ? 'done' : 'running',
-        progress: percent,
+        status: clamped >= 100 ? 'done' : (options?.status ?? 'running'),
+        progress: clamped,
+        detail: options?.detail,
       });
     }
   }
@@ -562,11 +716,13 @@ export class DownloaderService {
     isGallery = false,
     jobId?: string,
     capturedFiles?: string[],
-    stderrCollector?: { text: string }
+    stderrCollector?: { text: string },
+    clipDurationSec: number | null = null,
+    stageDetail?: string
   ): void {
     proc.stdout?.on('data', (d: Buffer) => {
       const raw = d.toString('utf8');
-      const lines = raw.split(/\r?\n/);
+      const lines = raw.split(/[\r\n]+/);
       for (const rawLine of lines) {
         const line = rawLine.trim();
         if (!line) continue;
@@ -586,9 +742,26 @@ export class DownloaderService {
             if (!capturedFiles.includes(cleanPath)) capturedFiles.push(cleanPath);
           }
         } else {
-          const pMatch = line.match(/\[download\]\s+(\d+\.?\d*)%/);
-          if (pMatch) this.emitJobProgress(jobId, parseFloat(pMatch[1]));
-          if (line.includes('[download]') && !line.includes('Destination')) {
+          const pMatch = line.match(/\[download\]\s+(\d+(?:\.\d+)?)%/);
+          if (pMatch) {
+            this.emitJobProgress(jobId, Math.min(99, parseFloat(pMatch[1])), {
+              status: 'running',
+              detail: stageDetail || 'Downloading...',
+            });
+          } else if (clipDurationSec) {
+            const ffPct = parseFfmpegTimeProgress(line, clipDurationSec);
+            if (ffPct !== null) {
+              this.emitJobProgress(jobId, ffPct, {
+                status: 'running',
+                detail: stageDetail || 'Trimming...',
+              });
+            }
+          }
+          if (
+            line.includes('[download]') &&
+            !line.includes('Destination') &&
+            !pMatch
+          ) {
             this.callbacks.onLog(line);
           }
         }
@@ -596,22 +769,453 @@ export class DownloaderService {
     });
 
     proc.stderr?.on('data', (d: Buffer) => {
-      const errText = d.toString('utf8').trim();
-      if (!errText) return;
-      if (stderrCollector) stderrCollector.text += errText + '\n';
-      if (
-        errText.includes('JavaScript runtime') ||
-        errText.includes('No video formats found') ||
-        errText.includes('No video could be found')
-      ) {
-        return;
+      const raw = d.toString('utf8');
+      if (clipDurationSec) {
+        const ffPct = parseFfmpegTimeProgress(raw, clipDurationSec);
+        if (ffPct !== null) {
+          this.emitJobProgress(jobId, ffPct, {
+            status: 'running',
+            detail: stageDetail || 'Trimming...',
+          });
+        }
       }
-      this.callbacks.onLog(`Warning: ${errText}`, 'warn');
+
+      const lines = raw.split(/[\r\n]+/);
+      for (const rawLine of lines) {
+        const errText = rawLine.trim();
+        if (!errText) continue;
+
+        // When --print is active, yt-dlp --progress emits [download] XX.X% lines to stderr
+        const pMatch = errText.match(/\[download\]\s+(\d+(?:\.\d+)?)%/);
+        if (pMatch) {
+          this.emitJobProgress(jobId, Math.min(99, parseFloat(pMatch[1])), {
+            status: 'running',
+            detail: stageDetail || 'Downloading...',
+          });
+          continue;
+        }
+        if (errText.startsWith('[download]') && !errText.toLowerCase().includes('error')) {
+          continue;
+        }
+
+        if (stderrCollector) stderrCollector.text += errText + '\n';
+        if (
+          errText.includes('JavaScript runtime') ||
+          errText.includes('No video formats found') ||
+          errText.includes('No video could be found') ||
+          isFfmpegStatusLine(errText)
+        ) {
+          continue;
+        }
+        this.callbacks.onLog(`Warning: ${errText}`, 'warn');
+      }
     });
 
     proc.on('error', (err) => {
       this.callbacks.onLog(`Process Error: ${err.message}`, 'error');
     });
+  }
+
+  private async validateMediaFiles(
+    files: string[],
+    settings: AppSettings,
+    deleteInvalid = false
+  ): Promise<{ valid: string[]; invalid: string[] }> {
+    const valid: string[] = [];
+    const invalid: string[] = [];
+
+    for (const filePath of files) {
+      if (!filePath || !fs.existsSync(filePath)) {
+        invalid.push(filePath);
+        continue;
+      }
+
+      let size = 0;
+      try {
+        size = (await fsp.stat(filePath)).size;
+      } catch {
+        invalid.push(filePath);
+        continue;
+      }
+
+      if (size < MIN_VALID_CLIP_BYTES) {
+        invalid.push(filePath);
+        if (deleteInvalid) {
+          await fsp.unlink(filePath).catch(() => {});
+        }
+        continue;
+      }
+
+      const ext = path.extname(filePath).toLowerCase();
+      if (!settings.audioOnly && VIDEO_EXTENSIONS.has(ext)) {
+        const probeRes = await probeVideoFile(filePath, this.binaryOptions);
+        if (!probeRes.info || !probeRes.info.codec) {
+          invalid.push(filePath);
+          if (deleteInvalid) {
+            await fsp.unlink(filePath).catch(() => {});
+          }
+          continue;
+        }
+      }
+
+      valid.push(filePath);
+    }
+
+    return { valid, invalid };
+  }
+
+  private async runFfmpegClipPass(params: {
+    inputPath: string;
+    outputPath: string;
+    clipRange: NormalizedClipRange;
+    mode: 'audio_mp3' | 'ae_prores' | 'ae_h264' | 'clean_h264';
+    useNvenc: boolean;
+    videoOnly: boolean;
+    jobId?: string;
+    stageStatus: 'running' | 'transcoding';
+    stageDetail: string;
+    durationSec: number | null;
+  }): Promise<{ ok: boolean; stderr: string }> {
+    const {
+      inputPath,
+      outputPath,
+      clipRange,
+      mode,
+      useNvenc,
+      videoOnly,
+      jobId,
+      stageStatus,
+      stageDetail,
+      durationSec,
+    } = params;
+    const ffmpegPath = resolveBinaryPath('ffmpeg', this.binaryOptions);
+    if (!fs.existsSync(ffmpegPath)) {
+      return { ok: false, stderr: 'ffmpeg.exe not found in bin/' };
+    }
+
+    const args: string[] = [
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-progress',
+      'pipe:1',
+      '-nostats',
+    ];
+
+    // Fast input-seeking before -i for rapid startup + clean I-frame re-encode at 0:00
+    if (clipRange.startSec !== null && clipRange.startSec > 0) {
+      args.push('-ss', String(clipRange.startSec));
+    }
+
+    args.push('-i', inputPath);
+
+    if (clipRange.endSec !== null) {
+      const start = clipRange.startSec ?? 0;
+      const trimDuration = Math.max(0.1, clipRange.endSec - start);
+      args.push('-t', String(trimDuration));
+    }
+
+    if (mode === 'audio_mp3') {
+      args.push('-vn', '-c:a', 'libmp3lame', '-q:a', '0', outputPath);
+    } else if (mode === 'ae_prores') {
+      args.push(
+        '-c:v',
+        'prores_ks',
+        '-profile:v',
+        '1',
+        '-vendor',
+        'apl0',
+        '-pix_fmt',
+        'yuv422p10le'
+      );
+      if (videoOnly) args.push('-an');
+      else args.push('-c:a', 'pcm_s16le');
+      args.push(outputPath);
+    } else {
+      // 'ae_h264' or 'clean_h264' (frame-accurate fresh I-frame at 0:00, zero macroblocking)
+      if (useNvenc) {
+        args.push(
+          '-c:v',
+          'h264_nvenc',
+          '-cq',
+          '16',
+          '-preset',
+          mode === 'ae_h264' ? 'p5' : 'p4',
+          '-pix_fmt',
+          'yuv420p'
+        );
+      } else {
+        args.push(
+          '-c:v',
+          'libx264',
+          '-crf',
+          '16',
+          '-preset',
+          mode === 'ae_h264' ? 'slow' : 'fast',
+          '-pix_fmt',
+          'yuv420p'
+        );
+      }
+      if (videoOnly) args.push('-an');
+      else args.push('-c:a', 'aac', '-b:a', '320k');
+      args.push('-movflags', '+faststart', outputPath);
+    }
+
+    return new Promise((resolve) => {
+      let stderr = '';
+      const proc = this.registry.track(spawn(ffmpegPath, args, { windowsHide: true }));
+      proc.stdout?.on('data', (d: Buffer) => {
+        if (!durationSec) return;
+        const pct = parseFfmpegTimeProgress(d.toString('utf8'), durationSec);
+        if (pct !== null) {
+          this.emitJobProgress(jobId, pct, { status: stageStatus, detail: stageDetail });
+        }
+      });
+      proc.stderr?.on('data', (d: Buffer) => {
+        const text = d.toString('utf8');
+        stderr += text;
+        if (durationSec) {
+          const pct = parseFfmpegTimeProgress(text, durationSec);
+          if (pct !== null) {
+            this.emitJobProgress(jobId, pct, { status: stageStatus, detail: stageDetail });
+          }
+        }
+      });
+      proc.on('error', (err) => resolve({ ok: false, stderr: err.message }));
+      proc.on('close', (code) => resolve({ ok: code === 0, stderr: stderr.trim() }));
+    });
+  }
+
+  /**
+   * Downloads the source video cleanly into a temp directory (full native yt-dlp % progress)
+   * and executes a single-pass frame-accurate FFmpeg trim (combining AE auto-transcoding into
+   * the same FFmpeg pass whenever AV1/VP9 conversion applies — zero double-encoding, zero
+   * keyframe macroblocking at 0:00).
+   */
+  private async downloadAndTrimClipLocally(params: {
+    ytdlpArgsWithoutSections: string[];
+    url: string;
+    archiveUrl: string;
+    req: DownloadRequest;
+    targetDir: string;
+    customName: string;
+    keepBothSuffix: string;
+    clipRange: NormalizedClipRange;
+    settings: AppSettings;
+    reasonLog?: string;
+    reasonType?: LogMessageEvent['type'];
+  }): Promise<boolean> {
+    const {
+      ytdlpArgsWithoutSections,
+      url,
+      archiveUrl,
+      req,
+      targetDir,
+      customName,
+      keepBothSuffix,
+      clipRange,
+      settings,
+      reasonLog,
+      reasonType,
+    } = params;
+
+    const ytdlp = this.getBin('yt-dlp');
+    const utf8Env = getPythonUtf8Env();
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mm_clip_tmp_'));
+
+    this.callbacks.onLog(
+      reasonLog || 'Remote range request blocked by platform — downloading and trimming locally...',
+      reasonType ?? 'warn'
+    );
+    this.emitJobProgress(req.jobId, 0, { status: 'running', detail: 'Downloading...' });
+
+    try {
+      const tmpTemplate = customName
+        ? `${customName}.%(ext)s`
+        : '%(title)s_%(id)s.%(ext)s';
+      const beforeTmp = await snapshotDirFiles(tmpDir);
+      const capturedFull: string[] = [];
+
+      const dlCode = await new Promise<number>((resolve) => {
+        const proc = this.registry.track(
+          spawn(
+            ytdlp,
+            [
+              '--newline',
+              ...ytdlpArgsWithoutSections,
+              '-o',
+              path.join(tmpDir, tmpTemplate),
+              url,
+            ],
+            { env: utf8Env, windowsHide: true }
+          )
+        );
+        this.attachStreamHandlers(
+          proc,
+          false,
+          req.jobId,
+          capturedFull,
+          undefined,
+          null,
+          'Downloading...'
+        );
+        proc.on('close', (code) => resolve(code ?? -1));
+      });
+
+      const diffTmp = await detectNewOrUpdatedFiles(tmpDir, beforeTmp);
+      const candidates = this.mergeCapturedWithDiff(capturedFull, diffTmp);
+      const { valid: validSources } = await this.validateMediaFiles(candidates, settings, false);
+
+      if (validSources.length === 0) {
+        this.callbacks.onLog(
+          `Clip source download failed (yt-dlp exited with code ${dlCode}).`,
+          'error'
+        );
+        return false;
+      }
+
+      const sourcePath = validSources[0];
+      const sourceParsed = path.parse(sourcePath);
+      const probe = !settings.audioOnly
+        ? (await probeVideoFile(sourcePath, this.binaryOptions)).info
+        : null;
+
+      // Determine expected clip duration for live FFmpeg percentage progress
+      let trimDurationSec = getClipTargetDurationSec(clipRange);
+      if (trimDurationSec === null && probe && probe.durationSec > 0) {
+        const start = clipRange.startSec ?? 0;
+        trimDurationSec = Math.max(1, probe.durationSec - start);
+      }
+
+      // Single-pass decision: combine trim + AE transcode when applicable, otherwise clean frame-accurate H.264 cut
+      const willAeTranscode = !settings.audioOnly && shouldTranscodeForAE(probe, settings);
+      const aeCodec = settings.aeTranscodeCodec || 'h264_high';
+      const clipMode: 'audio_mp3' | 'ae_prores' | 'ae_h264' | 'clean_h264' = settings.audioOnly
+        ? 'audio_mp3'
+        : willAeTranscode
+          ? aeCodec === 'prores_422_lt'
+            ? 'ae_prores'
+            : 'ae_h264'
+          : 'clean_h264';
+
+      const finalExt =
+        clipMode === 'audio_mp3'
+          ? '.mp3'
+          : willAeTranscode
+            ? getTranscodeExtension(aeCodec)
+            : '.mp4';
+
+      const stageStatus: 'running' | 'transcoding' = willAeTranscode ? 'transcoding' : 'running';
+      const stageDetail =
+        clipMode === 'audio_mp3'
+          ? 'Trimming audio...'
+          : clipMode === 'ae_prores'
+            ? 'Trimming & converting (ProRes 422 LT)...'
+            : clipMode === 'ae_h264'
+              ? 'Trimming & converting (H.264 High)...'
+              : 'Trimming...';
+
+      // Reset progress bar cleanly to 0% for the local FFmpeg trim/convert stage
+      this.emitJobProgress(req.jobId, 0, { status: stageStatus, detail: stageDetail });
+
+      if (willAeTranscode && probe) {
+        const resLabel =
+          probe.width && probe.height ? `${probe.width}x${probe.height}` : 'unknown resolution';
+        const targetLabel = aeCodec === 'prores_422_lt' ? 'ProRes 422 LT' : 'H.264 High';
+        this.callbacks.onLog(
+          `Single-pass clip + AE convert: ${probe.codec} ${resLabel} (${clipRange.label}) -> ${targetLabel}...`
+        );
+      } else {
+        this.callbacks.onLog(`Trimming clip (${clipRange.label}) cleanly via ffmpeg...`);
+      }
+
+      const trimmedTmpPath = path.join(tmpDir, `trimmed_clip${finalExt}`);
+      const wantNvenc =
+        Boolean(settings.aeTranscodeNvenc) &&
+        (clipMode === 'ae_h264' || clipMode === 'clean_h264');
+
+      let trimRes = await this.runFfmpegClipPass({
+        inputPath: sourcePath,
+        outputPath: trimmedTmpPath,
+        clipRange,
+        mode: clipMode,
+        useNvenc: wantNvenc,
+        videoOnly: settings.videoOnly,
+        jobId: req.jobId,
+        stageStatus,
+        stageDetail,
+        durationSec: trimDurationSec,
+      });
+
+      // Automatic fallback from NVENC to libx264 if NVENC fails on this machine
+      if (!trimRes.ok && wantNvenc) {
+        await fsp.unlink(trimmedTmpPath).catch(() => {});
+        this.callbacks.onLog(
+          'NVENC unavailable for clip encode — falling back to libx264...',
+          'warn'
+        );
+        this.emitJobProgress(req.jobId, 0, { status: stageStatus, detail: stageDetail });
+        trimRes = await this.runFfmpegClipPass({
+          inputPath: sourcePath,
+          outputPath: trimmedTmpPath,
+          clipRange,
+          mode: clipMode,
+          useNvenc: false,
+          videoOnly: settings.videoOnly,
+          jobId: req.jobId,
+          stageStatus,
+          stageDetail,
+          durationSec: trimDurationSec,
+        });
+      }
+
+      if (!trimRes.ok) {
+        this.callbacks.onLog(
+          `Local ffmpeg trim failed: ${trimRes.stderr || 'unknown error'}`,
+          'error'
+        );
+        return false;
+      }
+
+      const { valid: validTrimmed } = await this.validateMediaFiles(
+        [trimmedTmpPath],
+        settings,
+        true
+      );
+      if (validTrimmed.length === 0) {
+        this.callbacks.onLog(
+          'Local trim produced an empty or unreadable file (check that Start time is within video duration).',
+          'error'
+        );
+        return false;
+      }
+
+      const clipNameTag = !customName ? `_${clipRange.fileTag}` : '';
+      const desiredFileName = `${sourceParsed.name}${clipNameTag}${keepBothSuffix}${finalExt}`;
+      const destPath =
+        req.duplicateAction === 'overwrite'
+          ? path.join(targetDir, desiredFileName)
+          : await getUniqueFilePath(targetDir, desiredFileName);
+
+      await moveFileSafe(validTrimmed[0], destPath);
+
+      // Skip second AE transcode pass since single-pass FFmpeg already produced the final format
+      await this.postProcessAndArchive(
+        [destPath],
+        [],
+        archiveUrl,
+        req,
+        targetDir,
+        settings,
+        clipRange,
+        true
+      );
+      this.callbacks.onLog(`Clip saved: ${path.basename(destPath)}`, 'success');
+      return true;
+    } finally {
+      await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   private mergeCapturedWithDiff(captured: string[], diffFiles: string[]): string[] {
@@ -635,7 +1239,9 @@ export class DownloaderService {
     archiveUrl: string,
     req: DownloadRequest,
     targetDir: string,
-    settings: AppSettings
+    settings: AppSettings,
+    clipRange: NormalizedClipRange | null = null,
+    skipAeTranscode = false
   ): Promise<string[]> {
     const projectPath = req.isAbsolute ? '' : req.activeProjectFolder;
     const allFiles = this.mergeCapturedWithDiff(capturedFiles, diffFiles);
@@ -645,7 +1251,7 @@ export class DownloaderService {
       if (!originalPath || !fs.existsSync(originalPath)) continue;
 
       let finalPath = originalPath;
-      if (settings.aeTranscodeEnabled && !settings.audioOnly) {
+      if (!skipAeTranscode && settings.aeTranscodeEnabled && !settings.audioOnly) {
         const ext = path.extname(originalPath).toLowerCase();
         if (VIDEO_EXTENSIONS.has(ext)) {
           const res = await transcodeVideoForAE(originalPath, settings, {
@@ -684,6 +1290,7 @@ export class DownloaderService {
         targetDir,
         projectPath,
         isolate: settings.isolate,
+        clipKeySuffix: clipRange?.keySuffix ?? null,
       });
     }
 
@@ -989,6 +1596,15 @@ export class DownloaderService {
       req.duplicateAction === 'keep' ? `_${Date.now().toString(36).slice(-4)}` : '';
     const overwriteArgs = req.duplicateAction === 'overwrite' ? ['--force-overwrites'] : [];
 
+    const parsedClip = parseClipRange(req.clipStart, req.clipEnd);
+    if (!parsedClip.ok) {
+      this.callbacks.onLog(parsedClip.error, 'error');
+      this.emitJobDone(req.jobId, false, parsedClip.error);
+      return;
+    }
+    const clipRange = parsedClip.range;
+    const clipArgs = clipRange ? ['--download-sections', clipRange.ytDlpSection] : [];
+
     const customName = sanitizeCustomName(req.customName || '');
     const parsed = classifyAndCleanUrl(rawUrl);
 
@@ -1002,10 +1618,14 @@ export class DownloaderService {
     }
 
     this.callbacks.onLog(`Auth: using ${cookieCtx.label}.`);
+    if (clipRange) {
+      this.callbacks.onLog(`Clip range active: ${clipRange.label} (${clipRange.ytDlpSection}).`);
+    }
 
+    const clipNameTag = !customName && clipRange ? `_${clipRange.fileTag}` : '';
     const videoFormat = customName
       ? `${customName}${keepBothSuffix}.%(ext)s`
-      : `%(title)s_%(id)s${keepBothSuffix}.%(ext)s`;
+      : `%(title)s_%(id)s${clipNameTag}${keepBothSuffix}.%(ext)s`;
     let imgFormat = customName
       ? `${customName}${keepBothSuffix}_{num}`
       : `{category}_{id}${keepBothSuffix}_{num}`;
@@ -1031,19 +1651,53 @@ export class DownloaderService {
     const printArgs = this.getPrintFileArgs();
     const utf8Env = getPythonUtf8Env();
 
+    const clipDurationSec = getClipTargetDurationSec(clipRange);
+
     if (parsed.platform === 'youtube') {
+      const ytBaseArgs = [
+        '--newline',
+        ...ffmpegArgs,
+        ...overwriteArgs,
+        ...printArgs,
+        '--no-playlist',
+        '--ignore-errors',
+        ...buildVideoDownloadArgs(settings, true),
+      ];
+
+      // For YouTube clipped downloads, go straight to clean download + single-pass local FFmpeg
+      // trim/convert (skips YouTube's slow/403-blocked remote range seeks & prevents 0:00 macroblocking).
+      if (clipRange) {
+        try {
+          const ok = await this.downloadAndTrimClipLocally({
+            ytdlpArgsWithoutSections: ytBaseArgs,
+            url: parsed.cleanUrl,
+            archiveUrl: rawUrl,
+            req,
+            targetDir,
+            customName,
+            keepBothSuffix,
+            clipRange,
+            settings,
+            reasonLog: `Downloading YouTube source to trim clip (${clipRange.label}) locally...`,
+            reasonType: 'normal',
+          });
+          this.emitJobDone(req.jobId, ok, ok ? undefined : 'Clipped download failed');
+          this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
+        } finally {
+          cookieCtx.cleanup().catch(() => {});
+        }
+        return;
+      }
+
       const beforeSnap = await snapshotDirFiles(targetDir);
       const captured: string[] = [];
+      const stderrCollector = { text: '' };
+      this.emitJobProgress(req.jobId, 0, { status: 'running', detail: 'Downloading...' });
       const proc = this.registry.track(
         spawn(
           ytdlp,
           [
-            ...ffmpegArgs,
-            ...overwriteArgs,
-            ...printArgs,
-            '--no-playlist',
-            '--ignore-errors',
-            ...buildVideoDownloadArgs(settings, true),
+            ...ytBaseArgs,
             '-o',
             path.join(targetDir, videoFormat),
             parsed.cleanUrl,
@@ -1051,22 +1705,48 @@ export class DownloaderService {
           { env: utf8Env, windowsHide: true }
         )
       );
-      this.attachStreamHandlers(proc, false, req.jobId, captured);
+      this.attachStreamHandlers(
+        proc,
+        false,
+        req.jobId,
+        captured,
+        stderrCollector,
+        null,
+        'Downloading...'
+      );
       proc.on('close', async (code) => {
         try {
           const diffFiles = await detectNewOrUpdatedFiles(targetDir, beforeSnap);
-          if (code === 0 || diffFiles.length > 0) {
+          const merged = this.mergeCapturedWithDiff(captured, diffFiles);
+          const { valid } = await this.validateMediaFiles(merged, settings, true);
+          if (valid.length > 0 && code === 0) {
+            await cleanupLeftoverDownloadFiles(
+              targetDir,
+              beforeSnap,
+              new Set(valid.map((p) => path.resolve(p).toLowerCase()))
+            );
             this.callbacks.onLog('Download complete!', 'success');
             await this.postProcessAndArchive(
-              captured,
-              diffFiles,
+              valid,
+              [],
               rawUrl,
               req,
               targetDir,
-              settings
+              settings,
+              null
             );
+            this.emitJobDone(req.jobId, true);
+          } else {
+            const cleaned = await cleanupLeftoverDownloadFiles(targetDir, beforeSnap);
+            if (cleaned.length > 0) {
+              this.callbacks.onLog(
+                `Cleaned up ${cleaned.length} incomplete download ${
+                  cleaned.length === 1 ? 'file' : 'files'
+                }.`
+              );
+            }
+            this.emitJobDone(req.jobId, false, `yt-dlp exited with code ${code}`);
           }
-          this.emitJobDone(req.jobId, code === 0 || diffFiles.length > 0);
           this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
         } finally {
           cookieCtx.cleanup().catch(() => {});
@@ -1089,6 +1769,9 @@ export class DownloaderService {
       }
 
       if (isTikTokPhotoUrl(resolvedCleanUrl) && !settings.audioOnly) {
+        if (clipRange) {
+          this.callbacks.onLog('Clip range ignored for TikTok photo slideshow downloads.');
+        }
         try {
           const ok = await this.runTikTokSlideshow({
             resolvedCleanUrl,
@@ -1113,19 +1796,24 @@ export class DownloaderService {
       const beforeSnap = await snapshotDirFiles(targetDir);
       const captured: string[] = [];
       const stderrCollector = { text: '' };
+      const ttBaseArgs = [
+        '--newline',
+        ...ffmpegArgs,
+        ...cookieCtx.args,
+        ...overwriteArgs,
+        ...printArgs,
+        '--user-agent',
+        'abc',
+        '--no-playlist',
+        '--ignore-errors',
+        ...buildVideoDownloadArgs(settings, false),
+      ];
       const proc = this.registry.track(
         spawn(
           ytdlp,
           [
-            ...ffmpegArgs,
-            ...cookieCtx.args,
-            ...overwriteArgs,
-            ...printArgs,
-            '--user-agent',
-            'abc',
-            '--no-playlist',
-            '--ignore-errors',
-            ...buildVideoDownloadArgs(settings, false),
+            ...ttBaseArgs,
+            ...clipArgs,
             '-o',
             path.join(targetDir, videoFormat),
             resolvedCleanUrl,
@@ -1133,25 +1821,100 @@ export class DownloaderService {
           { env: utf8Env, windowsHide: true }
         )
       );
-      this.attachStreamHandlers(proc, false, req.jobId, captured, stderrCollector);
+      this.attachStreamHandlers(
+        proc,
+        false,
+        req.jobId,
+        captured,
+        stderrCollector,
+        clipDurationSec
+      );
       proc.on('close', async (code) => {
         try {
           const diffFiles = await detectNewOrUpdatedFiles(targetDir, beforeSnap);
-          if (code === 0 || diffFiles.length > 0) {
-            this.callbacks.onLog('TikTok Download complete!', 'success');
-            await this.postProcessAndArchive(
-              captured,
-              diffFiles,
-              resolvedFullUrl,
-              req,
-              targetDir,
-              settings
-            );
-            this.emitJobDone(req.jobId, true);
+          const merged = this.mergeCapturedWithDiff(captured, diffFiles);
+
+          if (clipRange) {
+            const { valid } = await this.validateMediaFiles(merged, settings, true);
+            if (valid.length > 0) {
+              this.callbacks.onLog('TikTok Download complete!', 'success');
+              await this.postProcessAndArchive(
+                valid,
+                [],
+                resolvedFullUrl,
+                req,
+                targetDir,
+                settings,
+                clipRange
+              );
+              this.emitJobDone(req.jobId, true);
+            } else if (
+              !settings.audioOnly &&
+              isTikTokSlideshowFallbackStderr(stderrCollector.text)
+            ) {
+              this.callbacks.onLog('Clip range ignored for TikTok photo slideshow downloads.');
+              const ok = await this.runTikTokSlideshow({
+                resolvedCleanUrl,
+                archiveUrl: resolvedFullUrl,
+                targetDir,
+                imgFormat,
+                audioFormat: videoFormat,
+                cookieArgs: cookieCtx.args,
+                ffmpegArgs,
+                req,
+                settings,
+                index: slideIndex,
+              });
+              this.emitJobDone(req.jobId, ok);
+            } else {
+              const ok = await this.downloadAndTrimClipLocally({
+                ytdlpArgsWithoutSections: ttBaseArgs,
+                url: resolvedCleanUrl,
+                archiveUrl: resolvedFullUrl,
+                req,
+                targetDir,
+                customName,
+                keepBothSuffix,
+                clipRange,
+                settings,
+              });
+              this.emitJobDone(req.jobId, ok, ok ? undefined : 'Clipped download failed');
+            }
+          } else if (code === 0 || diffFiles.length > 0) {
+            const { valid } = await this.validateMediaFiles(merged, settings, true);
+            if (valid.length > 0) {
+              await cleanupLeftoverDownloadFiles(
+                targetDir,
+                beforeSnap,
+                new Set(valid.map((p) => path.resolve(p).toLowerCase()))
+              );
+              this.callbacks.onLog('TikTok Download complete!', 'success');
+              await this.postProcessAndArchive(
+                valid,
+                [],
+                resolvedFullUrl,
+                req,
+                targetDir,
+                settings,
+                null
+              );
+              this.emitJobDone(req.jobId, true);
+            } else {
+              const cleaned = await cleanupLeftoverDownloadFiles(targetDir, beforeSnap);
+              if (cleaned.length > 0) {
+                this.callbacks.onLog(
+                  `Cleaned up ${cleaned.length} incomplete download ${
+                    cleaned.length === 1 ? 'file' : 'files'
+                  }.`
+                );
+              }
+              this.emitJobDone(req.jobId, false);
+            }
           } else if (
             !settings.audioOnly &&
             isTikTokSlideshowFallbackStderr(stderrCollector.text)
           ) {
+            await cleanupLeftoverDownloadFiles(targetDir, beforeSnap);
             const ok = await this.runTikTokSlideshow({
               resolvedCleanUrl,
               archiveUrl: resolvedFullUrl,
@@ -1166,6 +1929,14 @@ export class DownloaderService {
             });
             this.emitJobDone(req.jobId, ok);
           } else {
+            const cleaned = await cleanupLeftoverDownloadFiles(targetDir, beforeSnap);
+            if (cleaned.length > 0) {
+              this.callbacks.onLog(
+                `Cleaned up ${cleaned.length} incomplete download ${
+                  cleaned.length === 1 ? 'file' : 'files'
+                }.`
+              );
+            }
             this.emitJobDone(req.jobId, false);
           }
           this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
@@ -1237,6 +2008,7 @@ export class DownloaderService {
             ...ffmpegArgs,
             ...cookieCtx.args,
             ...overwriteArgs,
+            ...clipArgs,
             ...printArgs,
             '--impersonate',
             'chrome',
@@ -1254,7 +2026,7 @@ export class DownloaderService {
       );
 
       proc.stdout?.on('data', (d: Buffer) => {
-        for (const rawLine of d.toString('utf8').split(/\r?\n/)) {
+        for (const rawLine of d.toString('utf8').split(/[\r\n]+/)) {
           const line = rawLine.trim();
           if (!line) continue;
           if (line.startsWith(FILE_PRINT_PREFIX)) {
@@ -1262,28 +2034,45 @@ export class DownloaderService {
             if (fp && !captured.includes(fp)) captured.push(fp);
             continue;
           }
-          const pMatch = line.match(/\[download\]\s+(\d+\.?\d*)%/);
-          if (pMatch) this.emitJobProgress(req.jobId, parseFloat(pMatch[1]));
-          if (line.includes('[download]') && !line.includes('Destination')) {
+          const pMatch = line.match(/\[download\]\s+(\d+(?:\.\d+)?)%/);
+          if (pMatch) {
+            this.emitJobProgress(req.jobId, Math.min(99, parseFloat(pMatch[1])), {
+              status: 'running',
+              detail: 'Downloading...',
+            });
+          } else if (line.includes('[download]') && !line.includes('Destination')) {
             this.callbacks.onLog(line);
           }
         }
       });
 
       proc.stderr?.on('data', (d: Buffer) => {
-        const errText = d.toString('utf8').trim();
-        if (!errText) return;
-        redditStderr += errText + '\n';
-        if (
-          errText.includes('JavaScript runtime') ||
-          errText.includes('No video formats found') ||
-          errText.includes('Falling back on generic') ||
-          errText.includes('Generic extractor is disabled') ||
-          errText.includes('Unsupported URL:')
-        ) {
-          return;
+        for (const rawLine of d.toString('utf8').split(/[\r\n]+/)) {
+          const errText = rawLine.trim();
+          if (!errText) continue;
+          const pMatch = errText.match(/\[download\]\s+(\d+(?:\.\d+)?)%/);
+          if (pMatch) {
+            this.emitJobProgress(req.jobId, Math.min(99, parseFloat(pMatch[1])), {
+              status: 'running',
+              detail: 'Downloading...',
+            });
+            continue;
+          }
+          if (errText.startsWith('[download]') && !errText.toLowerCase().includes('error')) {
+            continue;
+          }
+          redditStderr += errText + '\n';
+          if (
+            errText.includes('JavaScript runtime') ||
+            errText.includes('No video formats found') ||
+            errText.includes('Falling back on generic') ||
+            errText.includes('Generic extractor is disabled') ||
+            errText.includes('Unsupported URL:')
+          ) {
+            continue;
+          }
+          this.callbacks.onLog(`Warning: ${errText}`, 'warn');
         }
-        this.callbacks.onLog(`Warning: ${errText}`, 'warn');
       });
 
       proc.on('error', (err) => {
@@ -1305,7 +2094,8 @@ export class DownloaderService {
               rawUrl,
               req,
               targetDir,
-              settings
+              settings,
+              clipRange
             );
             this.emitJobDone(req.jobId, true);
             this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
@@ -1366,7 +2156,17 @@ export class DownloaderService {
     }
 
     // X/Twitter, Instagram, Weverse, Pinterest, generic
-    if (parsed.index && settings.isolate) {
+    // Route X/Twitter video links through yt-dlp (NOT gallery-dl) when a clip range is active.
+    const isExplicitTwitterPhoto =
+      parsed.platform === 'twitter' && /\/photo\/\d+/i.test(rawUrl);
+    const shouldIsolateViaGalleryDl =
+      Boolean(parsed.index && settings.isolate) &&
+      (!clipRange || isExplicitTwitterPhoto || parsed.platform === 'instagram');
+
+    if (shouldIsolateViaGalleryDl) {
+      if (clipRange) {
+        this.callbacks.onLog('Clip range ignored for photo/gallery downloads.');
+      }
       const beforeSnap = await snapshotDirFiles(targetDir);
       const captured: string[] = [];
       const proc = this.registry.track(
@@ -1374,7 +2174,7 @@ export class DownloaderService {
           gallerydl,
           [
             '--range',
-            parsed.index,
+            parsed.index!,
             ...cookieCtx.args,
             '-D',
             targetDir,
@@ -1416,16 +2216,25 @@ export class DownloaderService {
 
     const beforeVideoSnap = await snapshotDirFiles(targetDir);
     const capturedVideos: string[] = [];
+    const genericStderr = { text: '' };
+    const playlistItemArgs =
+      clipRange && parsed.index && settings.isolate ? ['--playlist-items', parsed.index] : [];
+    const genericBaseArgs = [
+      '--newline',
+      ...ffmpegArgs,
+      ...cookieCtx.args,
+      ...overwriteArgs,
+      ...playlistItemArgs,
+      ...printArgs,
+      '--ignore-errors',
+      ...buildVideoDownloadArgs(settings, true),
+    ];
     const proc = this.registry.track(
       spawn(
         ytdlp,
         [
-          ...ffmpegArgs,
-          ...cookieCtx.args,
-          ...overwriteArgs,
-          ...printArgs,
-          '--ignore-errors',
-          ...buildVideoDownloadArgs(settings, true),
+          ...genericBaseArgs,
+          ...clipArgs,
           '-o',
           path.join(targetDir, videoFormat),
           parsed.cleanUrl,
@@ -1433,9 +2242,68 @@ export class DownloaderService {
         { env: utf8Env, windowsHide: true }
       )
     );
-    this.attachStreamHandlers(proc, false, req.jobId, capturedVideos);
-    proc.on('close', async () => {
+    this.attachStreamHandlers(
+      proc,
+      false,
+      req.jobId,
+      capturedVideos,
+      genericStderr,
+      clipDurationSec
+    );
+    proc.on('close', async (ytCode) => {
       const videoDiffFiles = await detectNewOrUpdatedFiles(targetDir, beforeVideoSnap);
+
+      // If a clip range was requested, validate any video saved by yt-dlp or fall back to local trim
+      if (clipRange) {
+        const mergedVideos = this.mergeCapturedWithDiff(capturedVideos, videoDiffFiles);
+        const { valid: validVideos } = await this.validateMediaFiles(mergedVideos, settings, true);
+
+        if (validVideos.length > 0) {
+          try {
+            await this.postProcessAndArchive(
+              validVideos,
+              [],
+              rawUrl,
+              req,
+              targetDir,
+              settings,
+              clipRange
+            );
+            this.callbacks.onLog('Clipped media saved.', 'success');
+            this.emitJobDone(req.jobId, ytCode === 0 || validVideos.length > 0);
+            this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
+          } finally {
+            cookieCtx.cleanup().catch(() => {});
+          }
+          return;
+        }
+
+        if (isClipRangeFailureStderr(genericStderr.text) || mergedVideos.length > 0) {
+          try {
+            const ok = await this.downloadAndTrimClipLocally({
+              ytdlpArgsWithoutSections: genericBaseArgs,
+              url: parsed.cleanUrl,
+              archiveUrl: rawUrl,
+              req,
+              targetDir,
+              customName,
+              keepBothSuffix,
+              clipRange,
+              settings,
+            });
+            this.emitJobDone(req.jobId, ok, ok ? undefined : 'Clipped download failed');
+            this.callbacks.onTargetUpdated(targetDir, req.isAbsolute);
+          } finally {
+            cookieCtx.cleanup().catch(() => {});
+          }
+          return;
+        }
+      }
+
+      if (clipRange) {
+        this.callbacks.onLog('Clip range ignored for photo/gallery downloads.');
+      }
+
       const beforeImgSnap = await snapshotDirFiles(targetDir);
       const capturedImages: string[] = [];
       const gProc = this.registry.track(
@@ -1466,12 +2334,26 @@ export class DownloaderService {
             rawUrl,
             req,
             targetDir,
-            settings
+            settings,
+            videoDiffFiles.length > 0 ? clipRange : null
           );
 
           if (code === 0 || saved.length > 0) {
+            await cleanupLeftoverDownloadFiles(
+              targetDir,
+              beforeVideoSnap,
+              new Set(saved.map((p) => path.resolve(p).toLowerCase()))
+            );
             this.callbacks.onLog('Media sync complete.', 'success');
           } else {
+            const cleaned = await cleanupLeftoverDownloadFiles(targetDir, beforeVideoSnap);
+            if (cleaned.length > 0) {
+              this.callbacks.onLog(
+                `Cleaned up ${cleaned.length} incomplete download ${
+                  cleaned.length === 1 ? 'file' : 'files'
+                }.`
+              );
+            }
             this.callbacks.onLog(
               `gallery-dl exited with code ${code} - image sync may have failed. See the log above for why.`,
               'error'

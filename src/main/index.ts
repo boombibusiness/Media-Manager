@@ -254,6 +254,8 @@ async function bootstrap(): Promise<void> {
     getBinsWithStats,
     syncWatchersForBins,
     checkForUpdates,
+    getEngineVersions: () => binaryUpdater.getEngineVersions(),
+    updateEngines: () => binaryUpdater.updateEnginesManual(),
   };
 
   registerStorageIpc(ctx);

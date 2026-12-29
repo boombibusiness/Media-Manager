@@ -28,6 +28,11 @@ import {
   DEFAULT_LOG_SLOTS,
   DEFAULT_SETTINGS,
 } from '../../shared/constants';
+import {
+  extractTimestampSecondsFromUrl,
+  formatSecondsCanonical,
+  parseClipRange,
+} from '../../shared/clip-range';
 import type { CropRect } from '../../shared/cutout-math';
 import { collectV1LocalStorageSnapshot } from '../utils/migration';
 
@@ -78,6 +83,8 @@ export interface PendingDuplicateState {
   activeProjectFolder: string;
   url: string;
   customName: string;
+  clipStart?: string;
+  clipEnd?: string;
   // For local-file / bulk transfer conflict resolution
   currentFile?: StagedFileItem;
   remainingConflicts?: Array<{ file: StagedFileItem; match: DuplicateMatch }>;
@@ -107,6 +114,7 @@ interface AppState {
   templates: ProjectTemplate[];
   defaultTemplateId: string;
   activeProject: { name: string; path: string } | null;
+  activeProjectNotesMeta: { hasText: boolean; timestampCount: number };
   projects: ProjectEntry[];
   projectOrder: string[];
   subfolders: SubfolderEntry[];
@@ -133,6 +141,8 @@ interface AppState {
   dockHeight: number;
   linksInput: string;
   customNameInput: string;
+  clipStartInput: string;
+  clipEndInput: string;
   stagedFiles: StagedFileItem[];
   clipboardCandidate: ClipboardUrlEvent | null;
   pendingDuplicate: PendingDuplicateState | null;
@@ -164,6 +174,10 @@ interface AppState {
   setDockHeight: (height: number) => void;
   setLinksInput: (val: string) => void;
   setCustomNameInput: (val: string) => void;
+  setClipStartInput: (val: string) => void;
+  setClipEndInput: (val: string) => void;
+  clearClipRange: () => void;
+  setActiveProjectNotesMeta: (meta: { hasText: boolean; timestampCount: number }) => void;
   addStagedFiles: (files: StagedFileItem[]) => void;
   removeStagedFile: (filePath: string) => void;
   clearMediaInput: () => void;
@@ -258,6 +272,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   templates: BUILTIN_PROJECT_TEMPLATES.map((t) => ({ ...t, folders: [...t.folders] })),
   defaultTemplateId: 'empty',
   activeProject: null,
+  activeProjectNotesMeta: { hasText: false, timestampCount: 0 },
   projects: [],
   projectOrder: [],
   subfolders: [],
@@ -282,6 +297,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   dockHeight: 212,
   linksInput: '',
   customNameInput: '',
+  clipStartInput: '',
+  clipEndInput: '',
   stagedFiles: [],
   clipboardCandidate: null,
   pendingDuplicate: null,
@@ -389,16 +406,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (idx !== -1) {
           nextJobs = [...state.jobs];
           const prevStatus = nextJobs[idx].status;
-          nextJobs[idx] = {
-            ...nextJobs[idx],
-            progress: clamped,
-            status:
-              clamped >= 100
-                ? 'done'
-                : prevStatus === 'transcoding'
-                  ? 'transcoding'
-                  : 'running',
-          };
+          if (prevStatus !== 'error') {
+            nextJobs[idx] = {
+              ...nextJobs[idx],
+              progress: clamped,
+              status:
+                clamped >= 100
+                  ? 'done'
+                  : prevStatus === 'transcoding'
+                    ? 'transcoding'
+                    : 'running',
+            };
+          }
         }
       }
       return { progress: clamped, jobs: nextJobs };
@@ -432,8 +451,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   setDockTab: (tab) => set({ dockTab: tab }),
   setDockHeight: (height) => set({ dockHeight: Math.max(180, Math.min(400, height)) }),
 
-  setLinksInput: (val) => set({ linksInput: val }),
+  setLinksInput: (val) => {
+    const autoFill = get().settings.autoFillClipStartFromUrl;
+    if (autoFill && val.trim()) {
+      const sec = extractTimestampSecondsFromUrl(val);
+      if (sec !== null) {
+        set({ linksInput: val, clipStartInput: formatSecondsCanonical(sec) });
+        return;
+      }
+    }
+    set({ linksInput: val });
+  },
   setCustomNameInput: (val) => set({ customNameInput: val }),
+  setClipStartInput: (val) => set({ clipStartInput: val }),
+  setClipEndInput: (val) => set({ clipEndInput: val }),
+  clearClipRange: () => set({ clipStartInput: '', clipEndInput: '' }),
+  setActiveProjectNotesMeta: (meta) => set({ activeProjectNotesMeta: meta }),
 
   addStagedFiles: (files) => {
     if (!files || files.length === 0) return;
@@ -457,7 +490,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       stagedFiles: state.stagedFiles.filter((f) => f.path !== filePath),
     })),
 
-  clearMediaInput: () => set({ linksInput: '', customNameInput: '', stagedFiles: [] }),
+  clearMediaInput: () =>
+    set({
+      linksInput: '',
+      customNameInput: '',
+      clipStartInput: '',
+      clipEndInput: '',
+      stagedFiles: [],
+    }),
 
   clearCompletedJobs: () =>
     set((s) => ({
@@ -507,10 +547,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
   handleClipboardUrl: (event) => {
-    const mode = get().settings.clipboardMode || 'notify';
+    const { clipboardMode, autoFillClipStartFromUrl } = get().settings;
+    const mode = clipboardMode || 'notify';
     if (mode === 'autofill') {
+      const extractedSec = autoFillClipStartFromUrl
+        ? extractTimestampSecondsFromUrl(event.url)
+        : null;
       set({
         linksInput: event.url,
+        ...(extractedSec !== null
+          ? { clipStartInput: formatSecondsCanonical(extractedSec) }
+          : {}),
         isDockOpen: true,
         clipboardCandidate: null,
       });
@@ -524,8 +571,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   acceptClipboardCandidate: () => {
     const cand = get().clipboardCandidate;
     if (!cand) return;
+    const extractedSec = get().settings.autoFillClipStartFromUrl
+      ? extractTimestampSecondsFromUrl(cand.url)
+      : null;
     set({
       linksInput: cand.url,
+      ...(extractedSec !== null
+        ? { clipStartInput: formatSecondsCanonical(extractedSec) }
+        : {}),
       isDockOpen: true,
       clipboardCandidate: null,
     });
@@ -667,6 +720,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       set({
         activeProject: created.data,
+        activeProjectNotesMeta: { hasText: false, timestampCount: 0 },
         subfolders: opened.data.subfolders,
         folderOrder: opened.data.order,
         openNestedFolders: opened.data.openFolders,
@@ -688,8 +742,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         get().pushToast(err, 'error');
         return;
       }
+      const notes = await window.api.getProjectNotes(projectPath).catch(() => null);
+      const notesMeta = notes
+        ? {
+            hasText: Boolean(notes.text?.trim()),
+            timestampCount: notes.tabs.reduce((sum, t) => sum + (t.timestamps?.length ?? 0), 0),
+          }
+        : { hasText: false, timestampCount: 0 };
       set({
         activeProject: { name, path: projectPath },
+        activeProjectNotesMeta: notesMeta,
         subfolders: opened.data.subfolders,
         folderOrder: opened.data.order,
         openNestedFolders: opened.data.openFolders,
@@ -705,7 +767,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ loadingMessage: 'Scanning projects...' });
     try {
       await window.api.closeProject();
-      set({ activeProject: null });
+      set({
+        activeProject: null,
+        activeProjectNotesMeta: { hasText: false, timestampCount: 0 },
+      });
       const ws = get().workspacePath;
       if (ws) {
         const res = await window.api.listProjects(ws, false);
@@ -983,9 +1048,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
-    // URL Download — check universal duplicate detector first
+    // URL Download — validate optional clip range first
     const activeProjectFolder = state.activeProject?.path ?? '';
     const customName = state.customNameInput.trim();
+    const clipStart = state.clipStartInput.trim();
+    const clipEnd = state.clipEndInput.trim();
+    const clipCheck = parseClipRange(clipStart, clipEnd);
+    if (!clipCheck.ok) {
+      state.pushLog(clipCheck.error, 'warn');
+      state.pushToast(clipCheck.error, 'warn');
+      return;
+    }
 
     if (state.settings.duplicateMode !== 'off') {
       const dupCheck = await window.api.checkDuplicate({
@@ -994,13 +1067,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         targetSubfolder,
         isAbsolute,
         activeProjectFolder,
+        clipStart,
+        clipEnd,
       });
 
       if (dupCheck.isDuplicate && dupCheck.match) {
         if (state.settings.duplicateMode === 'autoskip') {
           state.pushLog(`Skipped duplicate: ${dupCheck.match.fileName}`, 'warn');
           state.pushToast(`Skipped duplicate (${dupCheck.match.fileName})`, 'warn');
-          set({ linksInput: '', customNameInput: '' });
+          set({ linksInput: '', customNameInput: '', clipStartInput: '', clipEndInput: '' });
           return;
         }
         set({
@@ -1012,6 +1087,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             activeProjectFolder,
             url,
             customName,
+            clipStart,
+            clipEnd,
           },
         });
         return;
@@ -1019,9 +1096,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const jobId = `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const clipBadge = clipCheck.range ? ` [${clipCheck.range.label}]` : '';
     const job: ActivityJob = {
       id: jobId,
-      label: customName || url,
+      label: `${customName || url}${clipBadge}`,
       targetName,
       kind: 'url',
       status: 'running',
@@ -1032,6 +1110,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({
       linksInput: '',
       customNameInput: '',
+      clipStartInput: '',
+      clipEndInput: '',
       isDockOpen: true,
       dockTab: s.settings.autoOutput ? 'output' : 'queue',
       jobs: [job, ...s.jobs].slice(0, 50),
@@ -1044,6 +1124,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeProjectFolder,
       url,
       customName,
+      clipStart,
+      clipEnd,
     });
     if (!res.ok) {
       set((s) => ({
@@ -1139,10 +1221,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       ? pending.targetSubfolder.split(/[\\/]/).filter(Boolean).pop() || pending.targetSubfolder
       : pending.targetSubfolder;
 
+    const clipCheck = parseClipRange(pending.clipStart, pending.clipEnd);
+    const clipBadge = clipCheck.ok && clipCheck.range ? ` [${clipCheck.range.label}]` : '';
     const jobId = `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const job: ActivityJob = {
       id: jobId,
-      label: pending.customName || pending.url,
+      label: `${pending.customName || pending.url}${clipBadge}`,
       targetName,
       kind: 'url',
       status: 'running',
@@ -1153,6 +1237,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({
       linksInput: '',
       customNameInput: '',
+      clipStartInput: '',
+      clipEndInput: '',
       isDockOpen: true,
       dockTab: s.settings.autoOutput ? 'output' : 'queue',
       jobs: [job, ...s.jobs].slice(0, 50),
@@ -1165,6 +1251,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeProjectFolder: pending.activeProjectFolder,
       url: pending.url,
       customName: pending.customName,
+      clipStart: pending.clipStart,
+      clipEnd: pending.clipEnd,
       duplicateAction: action,
       overwriteFilePath: action === 'overwrite' ? pending.match.filePath : undefined,
     });

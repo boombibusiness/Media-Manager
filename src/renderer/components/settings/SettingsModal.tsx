@@ -27,10 +27,12 @@ import type {
   ClipboardListenerMode,
   DuplicateMode,
   DuplicateScope,
+  EngineVersionsPayload,
   ProjectTemplate,
   VideoQualityOption,
 } from '../../../shared/types';
 import { useAppStore, type SettingsSection } from '../../store/useAppStore';
+import { useBackdropDismiss } from '../../utils/useBackdropDismiss';
 
 export const SettingsModal: React.FC = () => {
   const showSettings = useAppStore((s) => s.showSettings);
@@ -57,6 +59,52 @@ export const SettingsModal: React.FC = () => {
   const [templateName, setTemplateName] = useState('');
   const [templateFoldersText, setTemplateFoldersText] = useState('');
   const [templateError, setTemplateError] = useState('');
+
+  // Download engine versions & manual updater state (fetched on demand on Help & updates tab)
+  const [engineVersions, setEngineVersions] = useState<EngineVersionsPayload | null>(null);
+  const [loadingEngines, setLoadingEngines] = useState(false);
+  const [updatingEngines, setUpdatingEngines] = useState(false);
+  const settingsBackdrop = useBackdropDismiss(() => setShowSettings(false));
+
+  useEffect(() => {
+    if (!showSettings || section !== 'about') return;
+    let cancelled = false;
+    setLoadingEngines(true);
+    window.api
+      .getEngineVersions()
+      .then((res) => {
+        if (!cancelled) setEngineVersions(res);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingEngines(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showSettings, section]);
+
+  const handleUpdateEngines = async () => {
+    if (updatingEngines) return;
+    setUpdatingEngines(true);
+    try {
+      const res = await window.api.updateEngines();
+      setEngineVersions(res);
+      const anyError = res.ytdlp.status === 'error' || res.gallerydl.status === 'error';
+      const anyUpdated = res.ytdlp.status === 'updated' || res.gallerydl.status === 'updated';
+      if (anyError) {
+        pushToast('Engine update finished with warnings — check Output log', 'warn');
+      } else if (anyUpdated) {
+        pushToast('Download engines updated', 'success');
+      } else {
+        pushToast('yt-dlp and gallery-dl are up to date', 'info');
+      }
+    } catch (err) {
+      pushToast((err as Error).message || 'Engine update failed', 'error');
+    } finally {
+      setUpdatingEngines(false);
+    }
+  };
 
   useEffect(() => {
     if (!showSettings && !helpModal) return;
@@ -165,7 +213,7 @@ export const SettingsModal: React.FC = () => {
         <div
           id="settingsModal"
           className="mm-backdrop z-30"
-          onClick={() => setShowSettings(false)}
+          {...settingsBackdrop}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -264,17 +312,24 @@ export const SettingsModal: React.FC = () => {
                           checked={settings.clipboardListener}
                           onChange={(checked) => updateSettings({ clipboardListener: checked })}
                         />
-                        <div className="py-3 flex items-center justify-between gap-4">
+                        <div
+                          className={`py-3 flex items-center justify-between gap-4 ${
+                            !settings.clipboardListener ? 'opacity-45' : ''
+                          }`}
+                        >
                           <div>
                             <div className="text-[13px] font-medium text-[#eceef2]">
                               Clipboard listener behavior
                             </div>
                             <div className="text-[11.5px] text-[#656e7c] mt-0.5">
-                              Show a quick toast prompt or populate the link input automatically.
+                              {settings.clipboardListener
+                                ? 'Show a quick toast prompt or populate the link input automatically.'
+                                : 'Enable Clipboard URL listener above to configure behavior.'}
                             </div>
                           </div>
                           <select
                             className="mm-select w-[190px] shrink-0"
+                            disabled={!settings.clipboardListener}
                             value={settings.clipboardMode}
                             onChange={(e) =>
                               updateSettings({
@@ -286,6 +341,14 @@ export const SettingsModal: React.FC = () => {
                             <option value="autofill">Auto-fill media input</option>
                           </select>
                         </div>
+                        <SettingToggleRow
+                          label="Auto-fill clip start from URL timestamps"
+                          description="Automatically populate the dock's Start field when pasting or staging a link containing a timestamp (e.g., ?t=1m25s)."
+                          checked={settings.autoFillClipStartFromUrl}
+                          onChange={(checked) =>
+                            updateSettings({ autoFillClipStartFromUrl: checked })
+                          }
+                        />
                         <SettingToggleRow
                           label="Isolate media (single photo or video)"
                           description="Download only the referenced item from multi-media X/Twitter or Instagram posts."
@@ -376,7 +439,9 @@ export const SettingsModal: React.FC = () => {
                             Video quality preset
                           </label>
                           <p className="text-[11.5px] text-[#656e7c] m-0">
-                            Applies to video downloads when Audio only is unchecked.
+                            Applies to video downloads when Audio only is unchecked. YouTube serves
+                            1440p/4K in VP9/AV1 — enable Auto-convert AV1 / VP9 below to grab full
+                            1440p/4K and convert it cleanly for After Effects.
                           </p>
                           <select
                             className="mm-select w-full py-2 mt-1"
@@ -906,6 +971,67 @@ export const SettingsModal: React.FC = () => {
                       </div>
                     </div>
 
+                    {/* Download Engines (yt-dlp & gallery-dl) Manual Updater Card */}
+                    <div className="rounded-lg bg-[#101215] border border-[#242830] p-4 flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex flex-col gap-1">
+                        <div className="text-[13px] font-semibold text-[#eceef2]">
+                          Download engines
+                        </div>
+                        {loadingEngines && !engineVersions ? (
+                          <div className="text-[11.5px] text-[#656e7c]">
+                            Checking installed engine versions...
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[#9aa3af]">
+                            {[engineVersions?.ytdlp, engineVersions?.gallerydl].map(
+                              (eng, idx) => {
+                                const label = idx === 0 ? 'yt-dlp' : 'gallery-dl';
+                                return (
+                                  <span
+                                    key={label}
+                                    className="inline-flex items-center gap-1.5"
+                                    title={eng?.message || eng?.path || ''}
+                                  >
+                                    <span className="text-[#eceef2] font-medium">{label}</span>
+                                    <span className="font-mono text-[11px] text-[#9aa3af]">
+                                      {eng?.version || 'not found'}
+                                    </span>
+                                    {eng?.status === 'updated' && (
+                                      <span className="px-1.5 py-0.2 rounded bg-[#6ec498]/15 text-[#6ec498] text-[10px] font-medium">
+                                        Updated
+                                      </span>
+                                    )}
+                                    {eng?.status === 'up-to-date' && (
+                                      <span className="px-1.5 py-0.2 rounded bg-[#aec6cf]/12 text-[#aec6cf] text-[10px]">
+                                        Up to date
+                                      </span>
+                                    )}
+                                    {eng?.status === 'error' && (
+                                      <span className="px-1.5 py-0.2 rounded bg-[#e06c75]/15 text-[#e06c75] text-[10px]">
+                                        Error
+                                      </span>
+                                    )}
+                                  </span>
+                                );
+                              }
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="mm-btn mm-btn-secondary py-1.5 px-3 text-[12px] shrink-0"
+                        disabled={updatingEngines}
+                        onClick={handleUpdateEngines}
+                      >
+                        <RefreshCw
+                          size={13}
+                          className={updatingEngines ? 'animate-spin' : ''}
+                        />
+                        {updatingEngines ? 'Updating...' : 'Update engines'}
+                      </button>
+                    </div>
+
                     <div className="rounded-lg bg-[#101215] border border-[#242830] p-4 flex flex-col gap-3 text-[12.5px] text-[#9aa3af] leading-relaxed">
                       <div>
                         <div className="text-[#eceef2] font-medium mb-1">Video tutorial</div>
@@ -1001,11 +1127,23 @@ export const SettingsModal: React.FC = () => {
             example HTTP 403), it is usually a temporary upstream change on YouTube&apos;s side;
             relaunching once a fix ships resolves it.
           </p>
+          <p>
+            <strong className="text-[#e5c07b]">YouTube HTTP 403 (Forbidden):</strong> If a YouTube
+            download fails with <code>HTTP Error 403</code>, open or refresh the video in your
+            primary browser, then click <strong>Update engines</strong> under{' '}
+            <strong>Settings → Help &amp; updates</strong> to pull the latest <code>yt-dlp</code>{' '}
+            fix. Clipped downloads automatically fall back to downloading and trimming locally if
+            YouTube blocks remote seeking. If you have the latest updated engines, then simply
+            refreshing the video in your primary browser then using the link will usually work.
+            Otherwise, contact me!
+          </p>
           <p className="mb-0">
             <strong className="text-[#e5c07b]">H.264 &amp; After Effects:</strong> YouTube
             typically serves native H.264 up to 1080p and uses VP9/AV1 for 1440p/4K. Choosing 4K or
-            2K tries H.264 first and falls back to VP9/AV1. If native AE compatibility matters more
-            than resolution, 1080p or below is the safer choice.
+            2K tries H.264 first and falls back to VP9/AV1. For smooth editing with 4K/2K downloads,
+            enable <strong>Auto-convert AV1 / VP9 downloads</strong> under{' '}
+            <strong>Settings → Downloads → After Effects compatibility</strong> to automatically
+            transcode them to H.264 High or ProRes 422 LT.
           </p>
         </InfoDialog>
       )}
@@ -1138,24 +1276,27 @@ interface InfoDialogProps {
   children: React.ReactNode;
 }
 
-const InfoDialog: React.FC<InfoDialogProps> = ({ title, onClose, children }) => (
-  <div className="mm-backdrop z-50" onClick={onClose}>
-    <div
-      onClick={(e) => e.stopPropagation()}
-      className="w-[460px] max-w-[90vw] rounded-xl bg-[#131518] border border-[#242830] p-6 shadow-2xl"
-    >
-      <div className="flex items-center justify-between mb-4">
-        <h3 className="text-[15px] font-semibold text-[#eceef2] m-0">{title}</h3>
-        <button type="button" className="mm-icon-btn" onClick={onClose}>
-          <X size={15} />
-        </button>
-      </div>
-      <div className="text-[12.5px] text-[#9aa3af] leading-relaxed">{children}</div>
-      <div className="mt-5 flex justify-end">
-        <button type="button" className="mm-btn mm-btn-accent px-5" onClick={onClose}>
-          Got it
-        </button>
+const InfoDialog: React.FC<InfoDialogProps> = ({ title, onClose, children }) => {
+  const backdrop = useBackdropDismiss(onClose);
+  return (
+    <div className="mm-backdrop z-50" {...backdrop}>
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-[460px] max-w-[90vw] rounded-xl bg-[#131518] border border-[#242830] p-6 shadow-2xl"
+      >
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-[15px] font-semibold text-[#eceef2] m-0">{title}</h3>
+          <button type="button" className="mm-icon-btn" onClick={onClose}>
+            <X size={15} />
+          </button>
+        </div>
+        <div className="text-[12.5px] text-[#9aa3af] leading-relaxed">{children}</div>
+        <div className="mt-5 flex justify-end">
+          <button type="button" className="mm-btn mm-btn-accent px-5" onClick={onClose}>
+            Got it
+          </button>
+        </div>
       </div>
     </div>
-  </div>
-);
+  );
+};

@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   logCardSize: 220,
   clipboardListener: false,
   clipboardMode: 'notify',
+  autoFillClipStartFromUrl: false,
   duplicateMode: 'ask',
   duplicateScope: 'project',
   tiktokSlideshowAudio: false,

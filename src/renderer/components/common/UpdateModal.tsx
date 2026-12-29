@@ -1,12 +1,14 @@
 import React, { useEffect } from 'react';
 import { ArrowUpCircle, ExternalLink, X } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useBackdropDismiss } from '../../utils/useBackdropDismiss';
 
 export const UpdateModal: React.FC = () => {
   const showUpdateModal = useAppStore((s) => s.showUpdateModal);
   const setShowUpdateModal = useAppStore((s) => s.setShowUpdateModal);
   const updateInfo = useAppStore((s) => s.updateInfo);
   const pushLog = useAppStore((s) => s.pushLog);
+  const backdropDismiss = useBackdropDismiss(() => setShowUpdateModal(false));
 
   useEffect(() => {
     if (!showUpdateModal) return;
@@ -25,7 +27,7 @@ export const UpdateModal: React.FC = () => {
   };
 
   return (
-    <div className="mm-backdrop z-50" onClick={() => setShowUpdateModal(false)}>
+    <div className="mm-backdrop z-50" {...backdropDismiss}>
       <div
         onClick={(e) => e.stopPropagation()}
         className="w-[500px] max-w-[92vw] max-h-[82vh] rounded-xl bg-[#131518] border border-[#242830] shadow-2xl flex flex-col overflow-hidden"

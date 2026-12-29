@@ -6,8 +6,10 @@ import { DEFAULT_SETTINGS } from '../src/shared/constants';
 import {
   buildVideoDownloadArgs,
   classifyAndCleanUrl,
+  cleanupLeftoverDownloadFiles,
   detectNewOrUpdatedFiles,
   extractRedditImagesFromDumps,
+  isPartialDownloadArtifact,
   isTikTokPhotoUrl,
   isTikTokShortlink,
   isTikTokSlideshowFallbackStderr,
@@ -83,6 +85,53 @@ describe('downloader helpers', () => {
     const q4k = buildVideoDownloadArgs({ ...DEFAULT_SETTINGS, videoQuality: '4k' }, true);
     expect(q4k[1]).toContain('height<=2160');
     expect(q4k[1]).toContain('vcodec^=avc');
+
+    // When Auto-convert AV1/VP9 is ON and covers 4K, prioritize resolution first (no avc1 cap)
+    const q4kAe = buildVideoDownloadArgs(
+      {
+        ...DEFAULT_SETTINGS,
+        videoQuality: '4k',
+        aeTranscodeEnabled: true,
+        aeTranscodeScope: '4k',
+      },
+      true
+    );
+    expect(q4kAe[1]).toBe('bestvideo[height<=2160]+bestaudio/best[height<=2160]');
+
+    // 2K preset with scope='4k' still prefers H.264, while scope='2k_4k' prioritizes 1440p resolution
+    const q2kScope4k = buildVideoDownloadArgs(
+      {
+        ...DEFAULT_SETTINGS,
+        videoQuality: '2k',
+        aeTranscodeEnabled: true,
+        aeTranscodeScope: '4k',
+      },
+      true
+    );
+    expect(q2kScope4k[1]).toContain('vcodec^=avc');
+
+    const q2kScope2k = buildVideoDownloadArgs(
+      {
+        ...DEFAULT_SETTINGS,
+        videoQuality: '2k',
+        aeTranscodeEnabled: true,
+        aeTranscodeScope: '2k_4k',
+      },
+      true
+    );
+    expect(q2kScope2k[1]).toBe('bestvideo[height<=1440]+bestaudio/best[height<=1440]');
+
+    // 1080p stays H.264-preferred even when auto-convert is ON
+    const q1080Ae = buildVideoDownloadArgs(
+      {
+        ...DEFAULT_SETTINGS,
+        videoQuality: '1080p',
+        aeTranscodeEnabled: true,
+        aeTranscodeScope: 'all',
+      },
+      true
+    );
+    expect(q1080Ae[1]).toContain('vcodec^=avc');
 
     expect(
       buildVideoDownloadArgs({ ...DEFAULT_SETTINGS, videoQuality: 'worst', videoOnly: true }, true)
@@ -183,5 +232,45 @@ describe('downloader helpers', () => {
 
     const detected = await detectNewOrUpdatedFiles(dir, before);
     expect(detected).toEqual([koreanVideo]);
+  });
+
+  it('cleans up leftover partial/unmerged files on failed downloads without touching pre-existing files', async () => {
+    const dir = await makeTempDir();
+    const existing = path.join(dir, 'already_there.mp4');
+    await fsp.writeFile(existing, 'keep-me');
+    const before = await snapshotDirFiles(dir);
+
+    // Simulate failed yt-dlp (e.g. HTTP 403) leaving .part, .part-Frag1, .ytdl, and unmerged .f137.mp4
+    const part = path.join(dir, 'video_abc.f251.webm.part');
+    const frag = path.join(dir, 'video_abc.f251.webm.part-Frag3');
+    const ytdl = path.join(dir, 'video_abc.ytdl');
+    const unmerged = path.join(dir, 'video_abc.f137.mp4');
+    await fsp.writeFile(part, 'partial');
+    await fsp.writeFile(frag, 'frag');
+    await fsp.writeFile(ytdl, 'meta');
+    await fsp.writeFile(unmerged, 'half-stream');
+
+    expect(isPartialDownloadArtifact(path.basename(part))).toBe(true);
+    expect(isPartialDownloadArtifact(path.basename(frag))).toBe(true);
+    expect(isPartialDownloadArtifact(path.basename(ytdl))).toBe(true);
+
+    // Failed run (empty keepPaths) deletes all newly created leftovers, keeps pre-existing files
+    const removed = await cleanupLeftoverDownloadFiles(dir, before);
+    expect(removed).toHaveLength(4);
+    const remaining = await fsp.readdir(dir);
+    expect(remaining).toEqual(['already_there.mp4']);
+
+    // Successful run keeps final video while still removing any stray .part artifact
+    const goodVideo = path.join(dir, 'good_abc.mp4');
+    const strayPart = path.join(dir, 'good_abc.mp4.part');
+    await fsp.writeFile(goodVideo, 'complete-video');
+    await fsp.writeFile(strayPart, 'stray');
+    const removedOnSuccess = await cleanupLeftoverDownloadFiles(
+      dir,
+      before,
+      new Set([path.resolve(goodVideo).toLowerCase()])
+    );
+    expect(removedOnSuccess).toEqual([strayPart]);
+    expect((await fsp.readdir(dir)).sort()).toEqual(['already_there.mp4', 'good_abc.mp4']);
   });
 });

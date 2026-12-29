@@ -54,6 +54,8 @@ export const IPC = {
   SYSTEM_READ_CLIPBOARD_TEXT: 'system:read-clipboard-text',
   SYSTEM_CHECK_UPDATES: 'system:check-updates',
   SYSTEM_GET_APP_VERSION: 'system:get-app-version',
+  SYSTEM_GET_ENGINE_VERSIONS: 'system:get-engine-versions',
+  SYSTEM_UPDATE_ENGINES: 'system:update-engines',
 
   // Phase 5: Optional Remove BG
   REMOVEBG_GET_MODELS: 'removebg:get-models',
@@ -77,5 +79,4 @@ export const IPC = {
   EVENT_REMOVEBG_MODEL_PROGRESS: 'event:removebg-model-progress',
   EVENT_REMOVEBG_JOB_UPDATE: 'event:removebg-job-update',
   EVENT_REMOVEBG_BATCH_DONE: 'event:removebg-batch-done',
-  EVENT_NAVIGATE_TAB: 'event:navigate-tab',
 } as const;
