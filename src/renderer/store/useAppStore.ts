@@ -2,6 +2,12 @@ import { create } from 'zustand';
 import type {
   AppSettings,
   ClipboardUrlEvent,
+  ClipperBatchDoneEvent,
+  ClipperExportJobUpdateEvent,
+  ClipperExportMode,
+  ClipperLoadProgressEvent,
+  ClipperOutputMode,
+  ClipperVideoInfo,
   DuplicateAction,
   DuplicateMatch,
   FilterSettings,
@@ -36,10 +42,22 @@ import {
 import type { CropRect } from '../../shared/cutout-math';
 import { collectV1LocalStorageSnapshot } from '../utils/migration';
 
-export type MainTab = 'downloader' | 'logs' | 'hotlinks' | 'removebg';
+export type MainTab = 'downloader' | 'logs' | 'hotlinks' | 'clipper' | 'removebg';
 export type DockTab = 'queue' | 'output';
 export type SettingsSection = 'general' | 'downloads' | 'auth' | 'templates' | 'about';
 export type HelpModalType = 'appNotes' | 'cookie' | 'browser' | 'globalBins' | 'aeCompat' | null;
+
+export interface ClipperClipItem {
+  id: string;
+  label: string;
+  startSec: number;
+  endSec: number;
+  status: 'staged' | 'queued' | 'exporting' | 'done' | 'error' | 'cancelled';
+  progress: number;
+  outputPath?: string;
+  sizeBytes?: number;
+  error?: string;
+}
 
 export interface RemoveBgJobItem {
   id: string;
@@ -100,6 +118,7 @@ export interface ToastItem {
   id: string;
   message: string;
   type: 'info' | 'success' | 'warn' | 'error';
+  durationMs: number;
   action?: ToastAction;
 }
 
@@ -133,6 +152,23 @@ interface AppState {
   removeBgOutputMode: RemoveBgOutputMode;
   removeBgOutputDir: string;
   removeBgBatchRunning: boolean;
+
+  // Clipper state
+  clipperSource: ClipperVideoInfo | null;
+  clipperSourceSaved: boolean;
+  clipperLoading: boolean;
+  clipperLoadProgress: ClipperLoadProgressEvent | null;
+  clipperClips: ClipperClipItem[];
+  clipperOutputMode: ClipperOutputMode;
+  clipperOutputDir: string;
+  clipperExportMode: ClipperExportMode;
+  clipperExporting: boolean;
+  clipperInSec: number;
+  clipperOutSec: number;
+  clipperPlayheadSec: number;
+  clipperClipLabel: string;
+  clipperCustomPlayerHeight: number | null;
+  showCloseGuard: boolean;
 
   // UI layout state
   activeTab: MainTab;
@@ -258,6 +294,35 @@ interface AppState {
   applyRemoveBgJobUpdate: (event: RemoveBgJobUpdateEvent) => void;
   applyRemoveBgBatchDone: (event: RemoveBgBatchDoneEvent) => void;
   markRemoveBgJobEdited: (jobId: string, size?: number, cropRect?: CropRect | null) => void;
+
+  // Clipper
+  loadClipperLocalFile: (filePath: string) => Promise<void>;
+  loadClipperUrl: (url: string) => Promise<void>;
+  cancelClipperLoad: () => Promise<void>;
+  generateClipperProxy: () => Promise<void>;
+  saveClipperFullSource: (destDir: string) => Promise<boolean>;
+  clearClipperSource: () => Promise<void>;
+  addClipperClip: (clip: { label: string; startSec: number; endSec: number }) => void;
+  updateClipperClip: (
+    clipId: string,
+    patch: Partial<Pick<ClipperClipItem, 'label' | 'startSec' | 'endSec'>>
+  ) => void;
+  removeClipperClip: (clipId: string) => void;
+  clearClipperClips: (onlyCompleted?: boolean) => void;
+  setClipperOutputMode: (mode: ClipperOutputMode) => void;
+  setClipperOutputDir: (dir: string) => void;
+  setClipperExportMode: (mode: ClipperExportMode) => void;
+  setClipperInSec: (sec: number) => void;
+  setClipperOutSec: (sec: number) => void;
+  setClipperPlayheadSec: (sec: number) => void;
+  setClipperClipLabel: (label: string) => void;
+  setClipperCustomPlayerHeight: (height: number | null) => void;
+  setShowCloseGuard: (open: boolean) => void;
+  runClipperExport: (options?: { clipIds?: string[]; includeDone?: boolean }) => Promise<void>;
+  cancelClipperExport: () => Promise<void>;
+  applyClipperLoadProgress: (event: ClipperLoadProgressEvent) => void;
+  applyClipperExportUpdate: (event: ClipperExportJobUpdateEvent) => void;
+  applyClipperBatchDone: (event: ClipperBatchDoneEvent) => void;
 }
 
 let progressResetTimer: number | null = null;
@@ -291,8 +356,24 @@ export const useAppStore = create<AppState>((set, get) => ({
   removeBgOutputDir: '',
   removeBgBatchRunning: false,
 
+  clipperSource: null,
+  clipperSourceSaved: false,
+  clipperLoading: false,
+  clipperLoadProgress: null,
+  clipperClips: [],
+  clipperOutputMode: 'alongside',
+  clipperOutputDir: '',
+  clipperExportMode: 'clean_h264',
+  clipperExporting: false,
+  clipperInSec: 0,
+  clipperOutSec: 0,
+  clipperPlayheadSec: 0,
+  clipperClipLabel: '',
+  clipperCustomPlayerHeight: null,
+  showCloseGuard: false,
+
   activeTab: 'downloader',
-  isDockOpen: true,
+  isDockOpen: false,
   dockTab: 'queue',
   dockHeight: 212,
   linksInput: '',
@@ -445,7 +526,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  setActiveTab: (tab) => set({ activeTab: tab }),
+  setActiveTab: (tab) =>
+    set((s) => ({
+      activeTab: tab,
+      isDockOpen: tab === 'downloader' && Boolean(s.activeProject),
+    })),
   setDockOpen: (open) => set({ isDockOpen: open }),
   toggleDock: () => set((s) => ({ isDockOpen: !s.isDockOpen })),
   setDockTab: (tab) => set({ dockTab: tab }),
@@ -535,13 +620,18 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   pushToast: (message, type = 'info', options) => {
     const id = `toast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const defaultDuration =
+      type === 'error'
+        ? 9000
+        : type === 'warn'
+          ? 7000
+          : options?.action
+            ? 6000
+            : 3500;
+    const durationMs = options?.durationMs ?? defaultDuration;
     set((s) => ({
-      toasts: [...s.toasts.slice(-3), { id, message, type, action: options?.action }],
+      toasts: [...s.toasts.slice(-3), { id, message, type, durationMs, action: options?.action }],
     }));
-    const duration = options?.durationMs ?? (options?.action ? 6000 : 3200);
-    window.setTimeout(() => {
-      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
-    }, duration);
   },
 
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
@@ -610,12 +700,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   updateSettings: async (patch) => {
-    const next = { ...get().settings, ...patch };
-    const switchAwayFromRemoveBg =
-      patch.showRemoveBgTab === false && get().activeTab === 'removebg';
+    const state = get();
+    const next = { ...state.settings, ...patch };
+    const shouldFallBackToProjects =
+      (patch.showMediaLogsTab === false && state.activeTab === 'logs') ||
+      (patch.showHotlinksTab === false && state.activeTab === 'hotlinks') ||
+      (patch.showClipperTab === false && state.activeTab === 'clipper') ||
+      (patch.showRemoveBgTab === false && state.activeTab === 'removebg');
     set({
       settings: next,
-      ...(switchAwayFromRemoveBg ? { activeTab: 'downloader' as MainTab } : {}),
+      ...(shouldFallBackToProjects
+        ? {
+            activeTab: 'downloader' as MainTab,
+            isDockOpen: Boolean(state.activeProject),
+          }
+        : {}),
     });
     await window.api.saveSettings(next);
   },
@@ -649,6 +748,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         workspaces: wsRes.data ?? get().workspaces,
         activeProject: null,
         activeTab: 'downloader',
+        isDockOpen: false,
         projects: res.projects,
         projectOrder: res.order,
       });
@@ -677,6 +777,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       workspaceReady: false,
       activeProject: null,
       activeTab: 'downloader',
+      isDockOpen: false,
     });
   },
 
@@ -770,6 +871,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         activeProject: null,
         activeProjectNotesMeta: { hasText: false, timestampCount: 0 },
+        isDockOpen: false,
       });
       const ws = get().workspacePath;
       if (ws) {
@@ -1518,5 +1620,366 @@ export const useAppStore = create<AppState>((set, get) => ({
           : j
       ),
     }));
+  },
+
+  loadClipperLocalFile: async (filePath) => {
+    if (!filePath || get().clipperExporting) return;
+    const prevSource = get().clipperSource;
+    const pathsToClean: string[] = [];
+    if (prevSource?.isTempSource && prevSource.tempDir) pathsToClean.push(prevSource.tempDir);
+    if (prevSource?.proxyPath) pathsToClean.push(prevSource.proxyPath);
+
+    // Unmount old <video> first so Windows releases file handles before temp cleanup
+    set({
+      clipperSource: null,
+      clipperSourceSaved: false,
+      clipperClips: [],
+      clipperInSec: 0,
+      clipperOutSec: 0,
+      clipperPlayheadSec: 0,
+      clipperClipLabel: '',
+      clipperCustomPlayerHeight: null,
+      clipperLoading: true,
+      clipperLoadProgress: { phase: 'probing', percent: 50, message: 'Inspecting video...' },
+    });
+
+    if (pathsToClean.length > 0) {
+      await new Promise((r) => window.setTimeout(r, 150));
+      await window.api.cleanupClipperTemp(pathsToClean).catch(() => {});
+    }
+
+    try {
+      const res = await window.api.probeClipperVideo(filePath);
+      if (!res.ok || !res.data) {
+        get().pushToast(res.error || 'Could not load video file', 'error');
+        return;
+      }
+      const dur = Math.max(0, res.data.durationSec || 0);
+      set({
+        clipperSource: res.data,
+        clipperSourceSaved: false,
+        clipperOutputMode: 'alongside',
+        clipperInSec: 0,
+        clipperOutSec: dur,
+        clipperPlayheadSec: 0,
+        clipperClipLabel: '',
+      });
+    } finally {
+      set({ clipperLoading: false, clipperLoadProgress: null });
+    }
+  },
+
+  loadClipperUrl: async (url) => {
+    const trimmed = url.trim();
+    if (!trimmed || get().clipperExporting) return;
+
+    const prevSource = get().clipperSource;
+    const pathsToClean: string[] = [];
+    if (prevSource?.isTempSource && prevSource.tempDir) pathsToClean.push(prevSource.tempDir);
+    if (prevSource?.proxyPath) pathsToClean.push(prevSource.proxyPath);
+
+    set({
+      clipperSource: null,
+      clipperSourceSaved: false,
+      clipperClips: [],
+      clipperInSec: 0,
+      clipperOutSec: 0,
+      clipperPlayheadSec: 0,
+      clipperClipLabel: '',
+      clipperCustomPlayerHeight: null,
+      clipperLoading: true,
+      clipperLoadProgress: { phase: 'downloading', percent: 0, message: 'Starting download...' },
+    });
+
+    if (pathsToClean.length > 0) {
+      await new Promise((r) => window.setTimeout(r, 150));
+      await window.api.cleanupClipperTemp(pathsToClean).catch(() => {});
+    }
+
+    try {
+      const res = await window.api.loadClipperUrl(trimmed);
+      if (!res.ok || !res.data) {
+        if (res.error && !res.error.toLowerCase().includes('cancel')) {
+          get().pushToast(res.error, 'error');
+        }
+        return;
+      }
+      // Temp URL source cannot use 'alongside' (which would save into temp cache) -> switch to folder mode
+      const activeProject = get().activeProject;
+      const defaultDir =
+        get().clipperOutputDir || activeProject?.path || get().bins[0]?.path || '';
+      const dur = Math.max(0, res.data.durationSec || 0);
+      set({
+        clipperSource: res.data,
+        clipperSourceSaved: false,
+        clipperOutputMode: 'folder',
+        clipperOutputDir: defaultDir,
+        clipperInSec: 0,
+        clipperOutSec: dur,
+        clipperPlayheadSec: 0,
+        clipperClipLabel: '',
+      });
+      get().pushToast(`Loaded "${res.data.fileName}" into Clipper`, 'success');
+    } finally {
+      set({ clipperLoading: false, clipperLoadProgress: null });
+    }
+  },
+
+  cancelClipperLoad: async () => {
+    await window.api.cancelClipperLoad();
+    set({ clipperLoading: false, clipperLoadProgress: null });
+    get().pushToast('Cancelled video load', 'warn');
+  },
+
+  generateClipperProxy: async () => {
+    const src = get().clipperSource;
+    if (!src || get().clipperLoading) return;
+    set({
+      clipperLoading: true,
+      clipperLoadProgress: {
+        phase: 'proxy',
+        percent: 0,
+        message: 'Generating preview proxy...',
+      },
+    });
+    try {
+      const res = await window.api.generateClipperProxy(src.filePath);
+      if (!res.ok || !res.data) {
+        if (res.error && !res.error.toLowerCase().includes('cancel')) {
+          get().pushToast(res.error, 'error');
+        }
+        return;
+      }
+      set((s) => ({
+        clipperSource: s.clipperSource
+          ? {
+              ...s.clipperSource,
+              proxyPath: res.data!.proxyPath,
+              proxyStreamUrl: res.data!.proxyStreamUrl,
+            }
+          : null,
+      }));
+      get().pushToast('Preview proxy ready for scrubbing', 'success');
+    } finally {
+      set({ clipperLoading: false, clipperLoadProgress: null });
+    }
+  },
+
+  saveClipperFullSource: async (destDir) => {
+    const src = get().clipperSource;
+    if (!src || !destDir.trim()) return false;
+    const res = await window.api.saveClipperFullSource(src.filePath, destDir);
+    if (!res.ok || !res.data) {
+      get().pushToast(res.error || 'Could not save full source video', 'error');
+      return false;
+    }
+    const savedPath = res.data.savedPath;
+    set({ clipperSourceSaved: true });
+    get().pushToast('Saved full source video', 'success', {
+      action: {
+        label: 'Reveal',
+        onClick: () => window.api.revealFile(savedPath),
+      },
+    });
+    return true;
+  },
+
+  clearClipperSource: async () => {
+    if (get().clipperExporting) return;
+    const prevSource = get().clipperSource;
+    const pathsToClean: string[] = [];
+    if (prevSource?.isTempSource && prevSource.tempDir) pathsToClean.push(prevSource.tempDir);
+    if (prevSource?.proxyPath) pathsToClean.push(prevSource.proxyPath);
+
+    // Clear React state first so <video> unmounts & releases Windows file locks
+    set({
+      clipperSource: null,
+      clipperSourceSaved: false,
+      clipperClips: [],
+      clipperInSec: 0,
+      clipperOutSec: 0,
+      clipperPlayheadSec: 0,
+      clipperClipLabel: '',
+      clipperCustomPlayerHeight: null,
+      clipperLoadProgress: null,
+    });
+
+    if (pathsToClean.length > 0) {
+      await new Promise((r) => window.setTimeout(r, 150));
+      await window.api.cleanupClipperTemp(pathsToClean).catch(() => {});
+    }
+  },
+
+  addClipperClip: ({ label, startSec, endSec }) => {
+    if (endSec <= startSec) {
+      get().pushToast('Out time must be greater than In time', 'warn');
+      return;
+    }
+    const item: ClipperClipItem = {
+      id: `clip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      label: label.trim(),
+      startSec,
+      endSec,
+      status: 'staged',
+      progress: 0,
+    };
+    set((s) => ({ clipperClips: [...s.clipperClips, item] }));
+  },
+
+  updateClipperClip: (clipId, patch) =>
+    set((s) => ({
+      clipperClips: s.clipperClips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
+    })),
+
+  removeClipperClip: (clipId) =>
+    set((s) => ({
+      clipperClips: s.clipperClips.filter((c) => c.id !== clipId),
+    })),
+
+  clearClipperClips: (onlyCompleted = false) =>
+    set((s) => ({
+      clipperClips: onlyCompleted
+        ? s.clipperClips.filter(
+            (c) => c.status === 'staged' || c.status === 'queued' || c.status === 'exporting'
+          )
+        : s.clipperClips.filter((c) => c.status === 'exporting'),
+    })),
+
+  setClipperOutputMode: (mode) => set({ clipperOutputMode: mode }),
+  setClipperOutputDir: (dir) => set({ clipperOutputDir: dir }),
+  setClipperExportMode: (mode) => set({ clipperExportMode: mode }),
+  setClipperInSec: (sec) => set({ clipperInSec: sec }),
+  setClipperOutSec: (sec) => set({ clipperOutSec: sec }),
+  setClipperPlayheadSec: (sec) => set({ clipperPlayheadSec: sec }),
+  setClipperClipLabel: (label) => set({ clipperClipLabel: label }),
+  setClipperCustomPlayerHeight: (height) => set({ clipperCustomPlayerHeight: height }),
+  setShowCloseGuard: (open) => set({ showCloseGuard: open }),
+
+  runClipperExport: async (options) => {
+    const state = get();
+    if (state.clipperExporting || !state.clipperSource) return;
+
+    const targetIdSet = options?.clipIds ? new Set(options.clipIds) : null;
+    const runnable = state.clipperClips.filter((c) => {
+      if (targetIdSet) return targetIdSet.has(c.id);
+      if (options?.includeDone) return true;
+      return c.status === 'staged' || c.status === 'error' || c.status === 'cancelled';
+    });
+
+    if (runnable.length === 0) {
+      state.pushToast('Add at least one clip to export', 'warn');
+      return;
+    }
+
+    const effectiveOutputMode: ClipperOutputMode = state.clipperSource.isTempSource
+      ? 'folder'
+      : state.clipperOutputMode;
+
+    if (effectiveOutputMode === 'folder' && !state.clipperOutputDir.trim()) {
+      state.pushToast('Choose an output folder first', 'warn');
+      return;
+    }
+
+    const runnableIds = new Set(runnable.map((c) => c.id));
+    set((s) => ({
+      clipperExporting: true,
+      clipperClips: s.clipperClips.map((c) =>
+        runnableIds.has(c.id) ? { ...c, status: 'queued', progress: 0, error: undefined } : c
+      ),
+    }));
+
+    try {
+      const res = await window.api.runClipperExportBatch({
+        sourcePath: state.clipperSource.filePath,
+        outputMode: effectiveOutputMode,
+        outputDir: state.clipperOutputDir,
+        exportMode: state.clipperExportMode,
+        clips: runnable.map((c) => ({
+          clipId: c.id,
+          label: c.label,
+          startSec: c.startSec,
+          endSec: c.endSec,
+        })),
+      });
+      if (!res.ok) {
+        set({ clipperExporting: false });
+        if (res.error) state.pushToast(res.error, 'error');
+      }
+    } catch (err) {
+      set({ clipperExporting: false });
+      state.pushToast((err as Error).message || 'Failed to start Clipper export', 'error');
+    }
+  },
+
+  cancelClipperExport: async () => {
+    await window.api.cancelClipperExport();
+    set((s) => ({
+      clipperExporting: false,
+      clipperClips: s.clipperClips.map((c) =>
+        c.status === 'queued' || c.status === 'exporting'
+          ? { ...c, status: 'cancelled', error: 'Cancelled' }
+          : c
+      ),
+    }));
+    get().pushToast('Cancelled Clipper export', 'warn');
+  },
+
+  applyClipperLoadProgress: (event) => {
+    set({ clipperLoadProgress: event });
+  },
+
+  applyClipperExportUpdate: (event) => {
+    set((s) => ({
+      clipperClips: s.clipperClips.map((c) =>
+        c.id === event.clipId
+          ? {
+              ...c,
+              status: event.status,
+              progress: event.progress,
+              outputPath: event.outputPath ?? c.outputPath,
+              sizeBytes: event.sizeBytes ?? c.sizeBytes,
+              error: event.error,
+            }
+          : c
+      ),
+    }));
+  },
+
+  applyClipperBatchDone: (event) => {
+    set({ clipperExporting: false });
+    if (event.cancelled || (event.saved === 0 && event.failed === 0)) {
+      return;
+    }
+
+    const message =
+      event.failed > 0
+        ? `Clipper finished — ${event.saved} saved, ${event.failed} failed`
+        : `Clipper complete — ${event.saved} ${event.saved === 1 ? 'clip' : 'clips'} saved`;
+
+    const onClipperTab = get().activeTab === 'clipper';
+    let action: ToastAction | undefined;
+    if (!onClipperTab) {
+      action = {
+        label: 'View',
+        onClick: () => {
+          if (!get().settings.showClipperTab) {
+            get().updateSettings({ showClipperTab: true });
+          }
+          get().setActiveTab('clipper');
+        },
+      };
+    } else if (event.outputDir) {
+      action = {
+        label: 'Open folder',
+        onClick: () => {
+          window.api.openExplorer(event.outputDir);
+        },
+      };
+    }
+
+    get().pushToast(message, event.failed > 0 ? 'warn' : 'success', {
+      action,
+      durationMs: 6500,
+    });
   },
 }));

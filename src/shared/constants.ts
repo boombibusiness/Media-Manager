@@ -32,8 +32,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aeTranscodeCodec: 'h264_high',
   aeTranscodeNvenc: false,
   aeTranscodeOriginal: 'replace',
+  showMediaLogsTab: true,
+  showHotlinksTab: true,
   showRemoveBgTab: true,
   removeBgModelId: 'inspyrenet-ultra',
+  showClipperTab: true,
+  clipperTempDir: '',
+  clipperSaveSourceDir: '',
 };
 
 export const DEFAULT_FILTERS: FilterSettings = {
@@ -105,5 +110,6 @@ export const LEGACY_REMOVEBG_FILENAMES = [
 ];
 
 export const REMOVEBG_SUPPORTED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'];
+export const CLIPPER_SUPPORTED_EXTENSIONS = ['.mp4', '.mov', '.mkv', '.webm', '.m4v', '.avi'];
 
 export const MEDIA_PROTOCOL = 'mm-file';

@@ -56,6 +56,7 @@ export const IPC = {
   SYSTEM_GET_APP_VERSION: 'system:get-app-version',
   SYSTEM_GET_ENGINE_VERSIONS: 'system:get-engine-versions',
   SYSTEM_UPDATE_ENGINES: 'system:update-engines',
+  SYSTEM_CONFIRM_QUIT: 'system:confirm-quit',
 
   // Phase 5: Optional Remove BG
   REMOVEBG_GET_MODELS: 'removebg:get-models',
@@ -66,6 +67,19 @@ export const IPC = {
   REMOVEBG_RUN_BATCH: 'removebg:run-batch',
   REMOVEBG_CANCEL_BATCH: 'removebg:cancel-batch',
   REMOVEBG_SAVE_EDITED: 'removebg:save-edited',
+
+  // Phase 6: Dedicated Clipper Tab
+  CLIPPER_SELECT_VIDEO: 'clipper:select-video',
+  CLIPPER_PROBE_VIDEO: 'clipper:probe-video',
+  CLIPPER_LOAD_URL: 'clipper:load-url',
+  CLIPPER_CANCEL_LOAD: 'clipper:cancel-load',
+  CLIPPER_GENERATE_PROXY: 'clipper:generate-proxy',
+  CLIPPER_SAVE_FULL_SOURCE: 'clipper:save-full-source',
+  CLIPPER_CLEANUP_TEMP: 'clipper:cleanup-temp',
+  CLIPPER_GET_TEMP_DIR: 'clipper:get-temp-dir',
+  CLIPPER_EXPORT_BATCH: 'clipper:export-batch',
+  CLIPPER_CANCEL_EXPORT: 'clipper:cancel-export',
+  CLIPPER_SET_UNSAVED_STATE: 'clipper:set-unsaved-state',
 
   // Main -> Renderer Push Events
   EVENT_LOG: 'event:log',
@@ -79,4 +93,8 @@ export const IPC = {
   EVENT_REMOVEBG_MODEL_PROGRESS: 'event:removebg-model-progress',
   EVENT_REMOVEBG_JOB_UPDATE: 'event:removebg-job-update',
   EVENT_REMOVEBG_BATCH_DONE: 'event:removebg-batch-done',
+  EVENT_CLIPPER_LOAD_PROGRESS: 'event:clipper-load-progress',
+  EVENT_CLIPPER_EXPORT_UPDATE: 'event:clipper-export-update',
+  EVENT_CLIPPER_BATCH_DONE: 'event:clipper-batch-done',
+  EVENT_CLOSE_REQUESTED: 'event:close-requested',
 } as const;

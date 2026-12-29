@@ -4,7 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IPC } from '../shared/channels';
 import { GITHUB_RELEASE_REPO, UPDATE_CHECK_INTERVAL_MS } from '../shared/constants';
-import type { GlobalBin, JobUpdateEvent, LogMessageEvent, UpdateInfo } from '../shared/types';
+import type {
+  ClipperUnsavedState,
+  GlobalBin,
+  JobUpdateEvent,
+  LogMessageEvent,
+  UpdateInfo,
+} from '../shared/types';
+import { hasClipperUnsavedWork } from '../shared/clipper-utils';
 import {
   registerMediaProtocolHandler,
   registerMediaProtocolScheme,
@@ -18,6 +25,7 @@ import { ClipboardWatcher } from './services/clipboard';
 import { checkGitHubRelease } from './services/updater';
 import { DownloadArchiveStore } from './services/duplicates';
 import { RemoveBgService } from './services/removebg';
+import { ClipperService } from './services/clipper';
 import { scanFolderStats } from './services/scanner';
 import { normalizePathKey, type BinaryLocatorOptions } from './services/paths';
 import { registerStorageIpc } from './ipc/storage.ipc';
@@ -25,6 +33,7 @@ import { registerWorkspaceIpc } from './ipc/workspace.ipc';
 import { registerDownloadIpc } from './ipc/download.ipc';
 import { registerSystemIpc } from './ipc/system.ipc';
 import { registerRemoveBgIpc } from './ipc/removebg.ipc';
+import { registerClipperIpc } from './ipc/clipper.ipc';
 import type { MainContext } from './ipc/context';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -236,6 +245,28 @@ async function bootstrap(): Promise<void> {
     onLog: emitLog,
   });
 
+  const clipperTempDir = path.join(userDataPath, 'temp', 'clipper');
+  const clipper = new ClipperService({
+    tempDir: clipperTempDir,
+    getCustomTempDir: () => store.getSettings().clipperTempDir,
+    binaryOptions,
+    registry,
+    waitForBinaryUpdates: () => binaryUpdater.waitForUpdates(),
+    onLoadProgress: (ev) => sendToRenderer(IPC.EVENT_CLIPPER_LOAD_PROGRESS, ev),
+    onExportUpdate: (ev) => sendToRenderer(IPC.EVENT_CLIPPER_EXPORT_UPDATE, ev),
+    onBatchDone: (ev) => sendToRenderer(IPC.EVENT_CLIPPER_BATCH_DONE, ev),
+    onLog: emitLog,
+  });
+  // Sweep any leftover temp Clipper files from crashed sessions on startup
+  clipper.sweepTempDir().catch(() => {});
+
+  let clipperUnsavedState: ClipperUnsavedState = {
+    hasUnsavedTempSource: false,
+    tempSourceName: '',
+    unexportedClipCount: 0,
+  };
+  let forceQuitConfirmed = false;
+
   const ctx: MainContext = {
     appVersion,
     getMainWindow: () => mainWindow,
@@ -246,6 +277,7 @@ async function bootstrap(): Promise<void> {
     registry,
     clipboardWatcher,
     removeBg,
+    clipper,
     logsImagesDir,
     emitLog,
     emitProgress,
@@ -256,6 +288,17 @@ async function bootstrap(): Promise<void> {
     checkForUpdates,
     getEngineVersions: () => binaryUpdater.getEngineVersions(),
     updateEngines: () => binaryUpdater.updateEnginesManual(),
+    setClipperUnsavedState: (state) => {
+      clipperUnsavedState = state;
+    },
+    confirmQuit: () => {
+      forceQuitConfirmed = true;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.close();
+      } else {
+        app.quit();
+      }
+    },
   };
 
   registerStorageIpc(ctx);
@@ -263,6 +306,7 @@ async function bootstrap(): Promise<void> {
   registerDownloadIpc(ctx);
   registerSystemIpc(ctx);
   registerRemoveBgIpc(ctx);
+  registerClipperIpc(ctx);
 
   const createWindow = () => {
     const icoCandidate = path.join(app.getAppPath(), 'icon.ico');
@@ -353,6 +397,17 @@ async function bootstrap(): Promise<void> {
       mainWindow.loadFile(path.resolve(app.getAppPath(), 'dist-renderer/index.html'));
     }
 
+    mainWindow.on('close', (e) => {
+      if (forceQuitConfirmed || isSmokeTest) return;
+      if (!hasClipperUnsavedWork(clipperUnsavedState)) return;
+      e.preventDefault();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+        sendToRenderer(IPC.EVENT_CLOSE_REQUESTED, clipperUnsavedState);
+      }
+    });
+
     mainWindow.on('closed', () => {
       mainWindow = null;
     });
@@ -383,13 +438,32 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  app.on('before-quit', () => {
+  let quitCleanupDone = false;
+  let quitCleanupRunning = false;
+
+  app.on('before-quit', (event) => {
+    if (quitCleanupDone) return;
+    event.preventDefault();
+    if (quitCleanupRunning) return;
+    quitCleanupRunning = true;
+
     clipboardWatcher.stop();
-    removeBg.dispose().catch(() => {});
     downloader.cancelActiveTransfers();
     registry.killAll();
-    watchers.closeAll().catch(() => {});
-    store.flushStatsCache().catch(() => {});
+
+    // Wait for Clipper media server shutdown & temp file cleanup before exiting
+    Promise.race([
+      Promise.allSettled([
+        clipper.dispose(),
+        removeBg.dispose(),
+        watchers.closeAll(),
+        store.flushStatsCache(),
+      ]),
+      new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+    ]).finally(() => {
+      quitCleanupDone = true;
+      app.quit();
+    });
   });
 }
 

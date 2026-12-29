@@ -68,9 +68,16 @@ export interface AppSettings {
   aeTranscodeCodec: AETranscodeCodec;
   aeTranscodeNvenc: boolean;
   aeTranscodeOriginal: AETranscodeOriginalMode;
+  // Sidebar tab visibility
+  showMediaLogsTab: boolean;
+  showHotlinksTab: boolean;
   // Phase 5: Optional Remove BG
   showRemoveBgTab: boolean;
   removeBgModelId: string;
+  // Phase 6: Dedicated Clipper
+  showClipperTab: boolean;
+  clipperTempDir: string;
+  clipperSaveSourceDir: string;
 }
 
 export interface FilterSettings {
@@ -308,6 +315,65 @@ export interface RemoveBgBatchDoneEvent {
   outputDir: string;
 }
 
+export type ClipperExportMode = 'clean_h264' | 'prores_422_lt' | 'stream_copy' | 'audio_mp3';
+export type ClipperOutputMode = 'alongside' | 'folder';
+
+export interface ClipperVideoInfo {
+  filePath: string;
+  fileName: string;
+  sizeBytes: number;
+  durationSec: number;
+  width: number;
+  height: number;
+  fps: number;
+  videoCodec: string;
+  audioCodec: string;
+  isTempSource: boolean;
+  sourceUrl?: string;
+  tempDir?: string;
+  streamUrl?: string;
+  proxyPath?: string;
+  proxyStreamUrl?: string;
+}
+
+export interface ClipperLoadProgressEvent {
+  phase: 'downloading' | 'probing' | 'proxy' | 'done' | 'error' | 'cancelled';
+  percent: number;
+  message?: string;
+}
+
+export interface ClipperExportItem {
+  clipId: string;
+  label: string;
+  startSec: number;
+  endSec: number;
+}
+
+export interface ClipperExportRequest {
+  sourcePath: string;
+  outputMode: ClipperOutputMode;
+  outputDir: string;
+  exportMode: ClipperExportMode;
+  clips: ClipperExportItem[];
+}
+
+export interface ClipperExportJobUpdateEvent {
+  clipId: string;
+  status: 'queued' | 'exporting' | 'done' | 'error' | 'cancelled';
+  progress: number;
+  outputPath?: string;
+  sizeBytes?: number;
+  error?: string;
+}
+
+export interface ClipperBatchDoneEvent {
+  total: number;
+  saved: number;
+  failed: number;
+  cancelled: boolean;
+  outputDir: string;
+}
+
 export interface DownloadRequest {
   jobId?: string;
   targetSubfolder: string;
@@ -365,6 +431,12 @@ export interface V1MigrationPayload {
     string,
     Partial<ProjectNotesData> & { sourceUrl?: string; timestamps?: TimestampItem[] }
   >;
+}
+
+export interface ClipperUnsavedState {
+  hasUnsavedTempSource: boolean;
+  tempSourceName: string;
+  unexportedClipCount: number;
 }
 
 export interface ProjectListResponse {
@@ -474,6 +546,25 @@ export interface WindowApi {
     pngBuffer: ArrayBuffer
   ): Promise<ActionResult<{ outputPath: string; size: number }>>;
 
+  // Phase 6: Dedicated Clipper
+  selectClipperVideo(): Promise<string | null>;
+  probeClipperVideo(filePath: string): Promise<ActionResult<ClipperVideoInfo>>;
+  loadClipperUrl(url: string): Promise<ActionResult<ClipperVideoInfo>>;
+  cancelClipperLoad(): Promise<ActionResult>;
+  generateClipperProxy(
+    sourcePath: string
+  ): Promise<ActionResult<{ proxyPath: string; proxyStreamUrl: string }>>;
+  saveClipperFullSource(
+    sourcePath: string,
+    destDir: string
+  ): Promise<ActionResult<{ savedPath: string }>>;
+  cleanupClipperTemp(paths: string[]): Promise<ActionResult>;
+  getClipperTempDir(): Promise<{ activeDir: string; defaultDir: string }>;
+  runClipperExportBatch(req: ClipperExportRequest): Promise<ActionResult>;
+  cancelClipperExport(): Promise<ActionResult>;
+  setClipperUnsavedState(state: ClipperUnsavedState): Promise<void>;
+  confirmQuit(): Promise<void>;
+
   // Subscriptions
   onLog(cb: (event: LogMessageEvent) => void): () => void;
   onProgress(cb: (event: ProgressEvent) => void): () => void;
@@ -486,4 +577,8 @@ export interface WindowApi {
   onRemoveBgModelProgress(cb: (event: RemoveBgModelProgressEvent) => void): () => void;
   onRemoveBgJobUpdate(cb: (event: RemoveBgJobUpdateEvent) => void): () => void;
   onRemoveBgBatchDone(cb: (event: RemoveBgBatchDoneEvent) => void): () => void;
+  onClipperLoadProgress(cb: (event: ClipperLoadProgressEvent) => void): () => void;
+  onClipperExportUpdate(cb: (event: ClipperExportJobUpdateEvent) => void): () => void;
+  onClipperBatchDone(cb: (event: ClipperBatchDoneEvent) => void): () => void;
+  onCloseRequested(cb: (state: ClipperUnsavedState) => void): () => void;
 }

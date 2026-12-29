@@ -7,6 +7,8 @@ import { ToastHost } from './components/common/ToastHost';
 import { ClipboardBanner } from './components/common/ClipboardBanner';
 import { UpdateModal } from './components/common/UpdateModal';
 import { DuplicateModal } from './components/common/DuplicateModal';
+import { CloseGuardModal } from './components/common/CloseGuardModal';
+import { computeClipperUnsavedState } from '../shared/clipper-utils';
 import { Sidebar } from './components/layout/Sidebar';
 import { BottomDock } from './components/layout/BottomDock';
 import { WorkspaceSetup } from './components/projects/WorkspaceSetup';
@@ -14,6 +16,7 @@ import { ProjectList } from './components/projects/ProjectList';
 import { FolderTree } from './components/projects/FolderTree';
 import { MediaLogsView } from './components/logs/MediaLogsView';
 import { HotlinksView } from './components/hotlinks/HotlinksView';
+import { ClipperView } from './components/clipper/ClipperView';
 import { RemoveBgView } from './components/removebg/RemoveBgView';
 import { ProjectNotesModal } from './components/notes/ProjectNotesModal';
 import { SettingsModal } from './components/settings/SettingsModal';
@@ -31,10 +34,27 @@ export const App: React.FC = () => {
   const applyRemoveBgModelProgress = useAppStore((s) => s.applyRemoveBgModelProgress);
   const applyRemoveBgJobUpdate = useAppStore((s) => s.applyRemoveBgJobUpdate);
   const applyRemoveBgBatchDone = useAppStore((s) => s.applyRemoveBgBatchDone);
+  const applyClipperLoadProgress = useAppStore((s) => s.applyClipperLoadProgress);
+  const applyClipperExportUpdate = useAppStore((s) => s.applyClipperExportUpdate);
+  const applyClipperBatchDone = useAppStore((s) => s.applyClipperBatchDone);
+  const setShowCloseGuard = useAppStore((s) => s.setShowCloseGuard);
 
   const activeTab = useAppStore((s) => s.activeTab);
   const workspaceReady = useAppStore((s) => s.workspaceReady);
   const activeProject = useAppStore((s) => s.activeProject);
+  const clipperSource = useAppStore((s) => s.clipperSource);
+  const clipperSourceSaved = useAppStore((s) => s.clipperSourceSaved);
+  const clipperClips = useAppStore((s) => s.clipperClips);
+
+  // Keep main process close-guard synced with Clipper's unsaved work state
+  useEffect(() => {
+    const unsaved = computeClipperUnsavedState({
+      source: clipperSource,
+      sourceSaved: clipperSourceSaved,
+      clips: clipperClips,
+    });
+    window.api.setClipperUnsavedState(unsaved).catch(() => {});
+  }, [clipperSource, clipperSourceSaved, clipperClips]);
 
   useEffect(() => {
     initialize();
@@ -64,6 +84,18 @@ export const App: React.FC = () => {
     const unsubRemoveBgBatchDone = window.api.onRemoveBgBatchDone((ev) =>
       applyRemoveBgBatchDone(ev)
     );
+    const unsubClipperLoad = window.api.onClipperLoadProgress((ev) =>
+      applyClipperLoadProgress(ev)
+    );
+    const unsubClipperExport = window.api.onClipperExportUpdate((ev) =>
+      applyClipperExportUpdate(ev)
+    );
+    const unsubClipperBatchDone = window.api.onClipperBatchDone((ev) =>
+      applyClipperBatchDone(ev)
+    );
+    const unsubCloseRequested = window.api.onCloseRequested(() => {
+      setShowCloseGuard(true);
+    });
 
     // Prevent Electron from navigating when files/links are dropped outside target zones
     const onDocDragOver = (e: DragEvent) => {
@@ -84,7 +116,9 @@ export const App: React.FC = () => {
         types.includes('text/html');
       const target = e.target as HTMLElement | null;
       const insideDropZone = Boolean(
-        target?.closest('#dropZone') || target?.closest('#removeBgDropZone')
+        target?.closest('#dropZone') ||
+          target?.closest('#removeBgDropZone') ||
+          target?.closest('#clipperDropZone')
       );
       if (isFileOrLink && !insideDropZone && target?.id !== 'links') {
         e.preventDefault();
@@ -106,6 +140,10 @@ export const App: React.FC = () => {
       unsubRemoveBgModel();
       unsubRemoveBgJob();
       unsubRemoveBgBatchDone();
+      unsubClipperLoad();
+      unsubClipperExport();
+      unsubClipperBatchDone();
+      unsubCloseRequested();
       document.removeEventListener('dragover', onDocDragOver);
       document.removeEventListener('drop', onDocDrop);
     };
@@ -122,6 +160,10 @@ export const App: React.FC = () => {
     applyRemoveBgModelProgress,
     applyRemoveBgJobUpdate,
     applyRemoveBgBatchDone,
+    applyClipperLoadProgress,
+    applyClipperExportUpdate,
+    applyClipperBatchDone,
+    setShowCloseGuard,
   ]);
 
   return (
@@ -136,6 +178,8 @@ export const App: React.FC = () => {
             <MediaLogsView />
           ) : activeTab === 'hotlinks' ? (
             <HotlinksView />
+          ) : activeTab === 'clipper' ? (
+            <ClipperView />
           ) : activeTab === 'removebg' ? (
             <RemoveBgView />
           ) : !workspaceReady ? (
@@ -160,6 +204,7 @@ export const App: React.FC = () => {
       <ProjectNotesModal />
       <UpdateModal />
       <DuplicateModal />
+      <CloseGuardModal />
     </div>
   );
 };

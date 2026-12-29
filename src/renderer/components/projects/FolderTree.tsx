@@ -325,17 +325,13 @@ export const FolderTree: React.FC = () => {
             type="button"
             className="mm-btn mm-btn-secondary py-1.5 px-3 text-[12px]"
             onClick={() => setShowNotesModal(true)}
-            title="Project notes and clip timestamps"
+            title="Project notes"
           >
             <StickyNote size={14} />
             Notes
-            {activeProjectNotesMeta.timestampCount > 0 ? (
-              <span className="px-1.5 py-0.2 rounded-full bg-[#aec6cf]/18 text-[#aec6cf] text-[10.5px] font-semibold tabular-nums">
-                {activeProjectNotesMeta.timestampCount}
-              </span>
-            ) : activeProjectNotesMeta.hasText ? (
+            {activeProjectNotesMeta.hasText && (
               <span className="w-1.5 h-1.5 rounded-full bg-[#aec6cf]" />
-            ) : null}
+            )}
           </button>
         </div>
       </header>

@@ -4,6 +4,11 @@ import { MEDIA_PROTOCOL } from '../shared/constants';
 import type {
   AppSettings,
   ClipboardUrlEvent,
+  ClipperBatchDoneEvent,
+  ClipperExportJobUpdateEvent,
+  ClipperExportRequest,
+  ClipperLoadProgressEvent,
+  ClipperUnsavedState,
   DownloadRequest,
   DuplicateCheckRequest,
   FilterSettings,
@@ -150,6 +155,26 @@ const api: WindowApi = {
   saveEditedCutout: (outputPath: string, pngBuffer: ArrayBuffer) =>
     ipcRenderer.invoke(IPC.REMOVEBG_SAVE_EDITED, outputPath, pngBuffer),
 
+  // Phase 6: Dedicated Clipper
+  selectClipperVideo: () => ipcRenderer.invoke(IPC.CLIPPER_SELECT_VIDEO),
+  probeClipperVideo: (filePath: string) =>
+    ipcRenderer.invoke(IPC.CLIPPER_PROBE_VIDEO, filePath),
+  loadClipperUrl: (url: string) => ipcRenderer.invoke(IPC.CLIPPER_LOAD_URL, url),
+  cancelClipperLoad: () => ipcRenderer.invoke(IPC.CLIPPER_CANCEL_LOAD),
+  generateClipperProxy: (sourcePath: string) =>
+    ipcRenderer.invoke(IPC.CLIPPER_GENERATE_PROXY, sourcePath),
+  saveClipperFullSource: (sourcePath: string, destDir: string) =>
+    ipcRenderer.invoke(IPC.CLIPPER_SAVE_FULL_SOURCE, sourcePath, destDir),
+  cleanupClipperTemp: (paths: string[]) =>
+    ipcRenderer.invoke(IPC.CLIPPER_CLEANUP_TEMP, paths),
+  getClipperTempDir: () => ipcRenderer.invoke(IPC.CLIPPER_GET_TEMP_DIR),
+  runClipperExportBatch: (req: ClipperExportRequest) =>
+    ipcRenderer.invoke(IPC.CLIPPER_EXPORT_BATCH, req),
+  cancelClipperExport: () => ipcRenderer.invoke(IPC.CLIPPER_CANCEL_EXPORT),
+  setClipperUnsavedState: (state: ClipperUnsavedState) =>
+    ipcRenderer.invoke(IPC.CLIPPER_SET_UNSAVED_STATE, state),
+  confirmQuit: () => ipcRenderer.invoke(IPC.SYSTEM_CONFIRM_QUIT),
+
   // Event Subscriptions
   onLog: (cb: (event: LogMessageEvent) => void) => subscribe(IPC.EVENT_LOG, cb),
   onProgress: (cb: (event: ProgressEvent) => void) => subscribe(IPC.EVENT_PROGRESS, cb),
@@ -165,6 +190,14 @@ const api: WindowApi = {
     subscribe(IPC.EVENT_REMOVEBG_JOB_UPDATE, cb),
   onRemoveBgBatchDone: (cb: (event: RemoveBgBatchDoneEvent) => void) =>
     subscribe(IPC.EVENT_REMOVEBG_BATCH_DONE, cb),
+  onClipperLoadProgress: (cb: (event: ClipperLoadProgressEvent) => void) =>
+    subscribe(IPC.EVENT_CLIPPER_LOAD_PROGRESS, cb),
+  onClipperExportUpdate: (cb: (event: ClipperExportJobUpdateEvent) => void) =>
+    subscribe(IPC.EVENT_CLIPPER_EXPORT_UPDATE, cb),
+  onClipperBatchDone: (cb: (event: ClipperBatchDoneEvent) => void) =>
+    subscribe(IPC.EVENT_CLIPPER_BATCH_DONE, cb),
+  onCloseRequested: (cb: (state: ClipperUnsavedState) => void) =>
+    subscribe(IPC.EVENT_CLOSE_REQUESTED, cb),
 };
 
 contextBridge.exposeInMainWorld('api', api);

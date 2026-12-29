@@ -64,7 +64,25 @@ export const SettingsModal: React.FC = () => {
   const [engineVersions, setEngineVersions] = useState<EngineVersionsPayload | null>(null);
   const [loadingEngines, setLoadingEngines] = useState(false);
   const [updatingEngines, setUpdatingEngines] = useState(false);
+  const [clipperTempInfo, setClipperTempInfo] = useState<{
+    activeDir: string;
+    defaultDir: string;
+  } | null>(null);
   const settingsBackdrop = useBackdropDismiss(() => setShowSettings(false));
+
+  useEffect(() => {
+    if (!showSettings || section !== 'general') return;
+    let cancelled = false;
+    window.api
+      .getClipperTempDir()
+      .then((info) => {
+        if (!cancelled) setClipperTempInfo(info);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showSettings, section, settings.clipperTempDir]);
 
   useEffect(() => {
     if (!showSettings || section !== 'about') return;
@@ -292,6 +310,24 @@ export const SettingsModal: React.FC = () => {
                           onChange={(checked) => updateSettings({ autoOutput: checked })}
                         />
                         <SettingToggleRow
+                          label="Show Media logs tab"
+                          description="Display the visual screenshot archive and platform log slots tab in the sidebar."
+                          checked={settings.showMediaLogsTab}
+                          onChange={(checked) => updateSettings({ showMediaLogsTab: checked })}
+                        />
+                        <SettingToggleRow
+                          label="Show Hotlinks tab"
+                          description="Display the saved bookmarks and reference links tab in the sidebar."
+                          checked={settings.showHotlinksTab}
+                          onChange={(checked) => updateSettings({ showHotlinksTab: checked })}
+                        />
+                        <SettingToggleRow
+                          label="Show Clipper tab"
+                          description="Display the dedicated local video trimmer and multi-clip exporter tab in the sidebar."
+                          checked={settings.showClipperTab}
+                          onChange={(checked) => updateSettings({ showClipperTab: checked })}
+                        />
+                        <SettingToggleRow
                           label="Show Remove BG tab"
                           description="Display the optional local image background removal tab in the sidebar."
                           checked={settings.showRemoveBgTab}
@@ -419,6 +455,133 @@ export const SettingsModal: React.FC = () => {
                                 }
                               />
                             </label>
+                          </div>
+                        </div>
+
+                        <div className="py-3 flex flex-col gap-2">
+                          <div className="flex items-start justify-between gap-4">
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-medium text-[#eceef2]">
+                                Clipper cache &amp; proxy folder
+                              </div>
+                              <div className="text-[11.5px] text-[#656e7c] mt-0.5">
+                                Temporary preview proxies and Clipper URL downloads are stored here
+                                and auto-cleaned on Clear or app restart.
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                className="mm-btn mm-btn-secondary py-1 px-2.5 text-[11.5px]"
+                                onClick={async () => {
+                                  const picked = await window.api.selectFolder(
+                                    'Select Clipper cache & proxy folder'
+                                  );
+                                  if (!picked) return;
+                                  await updateSettings({ clipperTempDir: picked });
+                                  pushToast('Updated Clipper cache folder', 'success');
+                                }}
+                              >
+                                <FolderOpen size={12} />
+                                Browse
+                              </button>
+                              <button
+                                type="button"
+                                className="mm-btn mm-btn-secondary py-1 px-2.5 text-[11.5px]"
+                                disabled={!clipperTempInfo?.activeDir}
+                                onClick={async () => {
+                                  if (!clipperTempInfo?.activeDir) return;
+                                  const res = await window.api.openExplorer(
+                                    clipperTempInfo.activeDir
+                                  );
+                                  if (!res.ok && res.error) pushToast(res.error, 'warn');
+                                }}
+                              >
+                                Open folder
+                              </button>
+                              <button
+                                type="button"
+                                className="mm-btn mm-btn-ghost py-1 px-2 text-[11.5px]"
+                                disabled={!settings.clipperTempDir}
+                                onClick={async () => {
+                                  await updateSettings({ clipperTempDir: '' });
+                                  pushToast('Reset Clipper cache folder to default', 'info');
+                                }}
+                              >
+                                Reset to default
+                              </button>
+                            </div>
+                          </div>
+                          <div
+                            title={clipperTempInfo?.activeDir || settings.clipperTempDir || ''}
+                            className="px-2.5 py-1.5 rounded-md bg-[#101215] border border-[#242830] font-mono text-[11px] text-[#9aa3af] truncate"
+                          >
+                            {settings.clipperTempDir ||
+                              clipperTempInfo?.activeDir ||
+                              '%APPDATA%\\Media Manager\\temp\\clipper'}
+                          </div>
+                        </div>
+
+                        <div className="py-3 flex flex-col gap-2">
+                          <div className="flex items-start justify-between gap-4">
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-medium text-[#eceef2]">
+                                Clipper &ldquo;Save full source&rdquo; folder
+                              </div>
+                              <div className="text-[11.5px] text-[#656e7c] mt-0.5">
+                                Default destination when saving a full URL video from Clipper. Leave
+                                blank to use the active output folder or prompt each time.
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                className="mm-btn mm-btn-secondary py-1 px-2.5 text-[11.5px]"
+                                onClick={async () => {
+                                  const picked = await window.api.selectFolder(
+                                    'Select default folder for Save full source'
+                                  );
+                                  if (!picked) return;
+                                  await updateSettings({ clipperSaveSourceDir: picked });
+                                  pushToast('Updated Save full source folder', 'success');
+                                }}
+                              >
+                                <FolderOpen size={12} />
+                                Browse
+                              </button>
+                              <button
+                                type="button"
+                                className="mm-btn mm-btn-secondary py-1 px-2.5 text-[11.5px]"
+                                disabled={!settings.clipperSaveSourceDir}
+                                onClick={async () => {
+                                  if (!settings.clipperSaveSourceDir) return;
+                                  const res = await window.api.openExplorer(
+                                    settings.clipperSaveSourceDir
+                                  );
+                                  if (!res.ok && res.error) pushToast(res.error, 'warn');
+                                }}
+                              >
+                                Open folder
+                              </button>
+                              <button
+                                type="button"
+                                className="mm-btn mm-btn-ghost py-1 px-2 text-[11.5px]"
+                                disabled={!settings.clipperSaveSourceDir}
+                                onClick={async () => {
+                                  await updateSettings({ clipperSaveSourceDir: '' });
+                                  pushToast('Reset Save full source folder to default', 'info');
+                                }}
+                              >
+                                Reset to default
+                              </button>
+                            </div>
+                          </div>
+                          <div
+                            title={settings.clipperSaveSourceDir || 'Default (active output folder or prompt)'}
+                            className="px-2.5 py-1.5 rounded-md bg-[#101215] border border-[#242830] font-mono text-[11px] text-[#9aa3af] truncate"
+                          >
+                            {settings.clipperSaveSourceDir ||
+                              'Default (use active output folder or prompt)'}
                           </div>
                         </div>
                       </div>

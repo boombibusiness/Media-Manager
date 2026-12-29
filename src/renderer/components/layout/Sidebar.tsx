@@ -4,6 +4,7 @@ import {
   ArrowUpCircle,
   Check,
   ChevronsUpDown,
+  Clapperboard,
   FolderKanban,
   FolderOpen,
   GripVertical,
@@ -39,6 +40,16 @@ export const Sidebar: React.FC = () => {
   const projectsCount = useAppStore((s) => s.projects.length);
   const slotsCount = useAppStore((s) => s.logs.slots.length);
   const hotlinksCount = useAppStore((s) => s.hotlinks.length);
+  const showMediaLogsTab = useAppStore((s) => s.settings.showMediaLogsTab);
+  const showHotlinksTab = useAppStore((s) => s.settings.showHotlinksTab);
+  const showClipperTab = useAppStore((s) => s.settings.showClipperTab);
+  const clipperActiveCount = useAppStore(
+    (s) =>
+      s.clipperClips.filter(
+        (c) => c.status === 'staged' || c.status === 'queued' || c.status === 'exporting'
+      ).length
+  );
+  const clipperExporting = useAppStore((s) => s.clipperExporting);
   const showRemoveBgTab = useAppStore((s) => s.settings.showRemoveBgTab);
   const removeBgActiveCount = useAppStore(
     (s) =>
@@ -291,43 +302,76 @@ export const Sidebar: React.FC = () => {
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('logs')}
-          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer border ${
-            activeTab === 'logs'
-              ? 'bg-[#aec6cf]/12 text-[#eceef2] border-[#aec6cf]/25'
-              : 'bg-transparent text-[#9aa3af] border-transparent hover:bg-[#1a1d21] hover:text-[#eceef2]'
-          }`}
-        >
-          <span className="flex items-center gap-2.5">
-            <LayoutGrid
-              size={15}
-              className={activeTab === 'logs' ? 'text-[#aec6cf]' : 'text-[#656e7c]'}
-            />
-            Media logs
-          </span>
-          <span className="text-[11px] tabular-nums text-[#656e7c]">{slotsCount}</span>
-        </button>
+        {showMediaLogsTab && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('logs')}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer border ${
+              activeTab === 'logs'
+                ? 'bg-[#aec6cf]/12 text-[#eceef2] border-[#aec6cf]/25'
+                : 'bg-transparent text-[#9aa3af] border-transparent hover:bg-[#1a1d21] hover:text-[#eceef2]'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <LayoutGrid
+                size={15}
+                className={activeTab === 'logs' ? 'text-[#aec6cf]' : 'text-[#656e7c]'}
+              />
+              Media logs
+            </span>
+            <span className="text-[11px] tabular-nums text-[#656e7c]">{slotsCount}</span>
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('hotlinks')}
-          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer border ${
-            activeTab === 'hotlinks'
-              ? 'bg-[#aec6cf]/12 text-[#eceef2] border-[#aec6cf]/25'
-              : 'bg-transparent text-[#9aa3af] border-transparent hover:bg-[#1a1d21] hover:text-[#eceef2]'
-          }`}
-        >
-          <span className="flex items-center gap-2.5">
-            <Link2
-              size={15}
-              className={activeTab === 'hotlinks' ? 'text-[#aec6cf]' : 'text-[#656e7c]'}
-            />
-            Hotlinks
-          </span>
-          <span className="text-[11px] tabular-nums text-[#656e7c]">{hotlinksCount}</span>
-        </button>
+        {showHotlinksTab && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('hotlinks')}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer border ${
+              activeTab === 'hotlinks'
+                ? 'bg-[#aec6cf]/12 text-[#eceef2] border-[#aec6cf]/25'
+                : 'bg-transparent text-[#9aa3af] border-transparent hover:bg-[#1a1d21] hover:text-[#eceef2]'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Link2
+                size={15}
+                className={activeTab === 'hotlinks' ? 'text-[#aec6cf]' : 'text-[#656e7c]'}
+              />
+              Hotlinks
+            </span>
+            <span className="text-[11px] tabular-nums text-[#656e7c]">{hotlinksCount}</span>
+          </button>
+        )}
+
+        {showClipperTab && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('clipper')}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer border ${
+              activeTab === 'clipper'
+                ? 'bg-[#aec6cf]/12 text-[#eceef2] border-[#aec6cf]/25'
+                : 'bg-transparent text-[#9aa3af] border-transparent hover:bg-[#1a1d21] hover:text-[#eceef2]'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Clapperboard
+                size={15}
+                className={activeTab === 'clipper' ? 'text-[#aec6cf]' : 'text-[#656e7c]'}
+              />
+              Clipper
+            </span>
+            {clipperActiveCount > 0 && (
+              <span
+                className={`text-[11px] tabular-nums ${
+                  clipperExporting ? 'text-[#aec6cf]' : 'text-[#656e7c]'
+                }`}
+              >
+                {clipperActiveCount}
+              </span>
+            )}
+          </button>
+        )}
 
         {showRemoveBgTab && (
           <button
