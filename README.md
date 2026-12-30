@@ -3,7 +3,7 @@
 A local Windows desktop application for video editors to download, organize, clip, and prepare media assets without cloud uploads or subscriptions. Built with Electron, TypeScript, React, `yt-dlp`, `gallery-dl`, `ffmpeg`, `ffprobe`, and local ONNX inference.
 
 - **Download packaged installer:** https://payhip.com/b/PNpva
-- **Preview video:** https://youtu.be/rKnL458d3JU
+- **Preview video:** https://youtu.be/TJ4NDE8Wtkk
 - **Video showcase:** https://youtu.be/ASbHb2xmu7E
 
 ---
