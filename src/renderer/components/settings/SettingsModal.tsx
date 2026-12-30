@@ -1197,20 +1197,20 @@ export const SettingsModal: React.FC = () => {
 
                     <div className="rounded-lg bg-[#101215] border border-[#242830] p-4 flex flex-col gap-3 text-[12.5px] text-[#9aa3af] leading-relaxed">
                       <div>
-                        <div className="text-[#eceef2] font-medium mb-1">Video tutorial</div>
+                        <div className="text-[#eceef2] font-medium mb-1">Video showcase</div>
                         <p className="m-0 mb-1.5">
-                          Watch the full guide covering all Media Manager workflows:
+                          Watch the v2.0 showcase covering Media Manager workflows:
                         </p>
                         <a
                           href="#"
                           onClick={(e) => {
                             e.preventDefault();
-                            handleOpenExternal('https://youtu.be/oisci5gtDCU');
+                            handleOpenExternal('https://youtu.be/ASbHb2xmu7E');
                           }}
                           className="inline-flex items-center gap-1.5 text-[#aec6cf] hover:text-[#eceef2] no-underline"
                         >
                           <ExternalLink size={13} />
-                          https://youtu.be/oisci5gtDCU
+                          https://youtu.be/ASbHb2xmu7E
                         </a>
                       </div>
 

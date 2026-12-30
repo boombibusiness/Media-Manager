@@ -4,7 +4,7 @@ A local Windows desktop application for video editors to download, organize, cli
 
 - **Download packaged installer:** https://payhip.com/b/PNpva
 - **Preview video:** https://youtu.be/rKnL458d3JU
-- **Full tutorial:** https://youtu.be/oisci5gtDCU
+- **Video showcase:** https://youtu.be/ASbHb2xmu7E
 
 ---
 
@@ -41,7 +41,7 @@ A local Windows desktop application for video editors to download, organize, cli
 
 ## Installation (Windows)
 
-1. Download **`Media-Manager-Setup-2.0.0.exe`** from the release page or Payhip link above.
+1. Download **`Media-Manager-Setup-2.0.1.exe`** from the release page or Payhip link above.
 2. Run the installer. It installs cleanly per-user into `%LOCALAPPDATA%\Programs\Media Manager` (no Administrator UAC prompt required) and preserves all user settings, notes, Hotlinks, and downloaded ONNX models across upgrades and reinstalls.
 3. **Windows SmartScreen notice:** Because Media Manager is an independent unsigned app, Windows Defender SmartScreen may display *"Windows protected your PC"* the first time you run the installer. Click **More info → Run anyway** once to proceed.
 
@@ -57,7 +57,7 @@ To download age-restricted, private, or rate-limited posts from platforms like I
 Media Manager uses a per-user Windows installer (no Admin prompt required):
 - **Installed app:** `%LOCALAPPDATA%\Programs\media-manager`
 - **Settings, workspaces, Global Bins, Notes & ONNX models:** `%APPDATA%\Media Manager`
-- **Launching:** Open **Media Manager** from the Start Menu or Desktop shortcut (you can delete `Media-Manager-Setup-2.0.0.exe` after installing).
+- **Launching:** Open **Media Manager** from the Start Menu or Desktop shortcut (you can delete `Media-Manager-Setup-2.0.1.exe` after installing).
 - **Uninstalling:** Go to **Windows Settings → Apps → Installed apps → Media Manager → Uninstall**. This removes the app and shortcuts while keeping your saved data in `%APPDATA%\Media Manager` safe in case you reinstall later.
 
 ---
@@ -86,7 +86,7 @@ npm start
 npm run typecheck
 npm test
 
-# Build the Windows NSIS installer (dist/Media-Manager-Setup-2.0.0.exe)
+# Build the Windows NSIS installer (dist/Media-Manager-Setup-2.0.1.exe)
 npm run build
 ```
 
