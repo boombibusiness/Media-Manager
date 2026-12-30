@@ -1,6 +1,6 @@
 {
   "name": "media-manager",
-  "version": "2.0.0-alpha.1",
+  "version": "2.0.0",
   "description": "Custom Media Manager",
   "author": "Boomb.i",
   "type": "module",
@@ -24,20 +24,39 @@
     "files": [
       "dist-electron/**/*",
       "dist-renderer/**/*",
+      "icon.ico",
       "icon.png",
       "package.json",
       "!bin/**/*"
     ],
     "win": {
-      "target": "portable",
-      "icon": "icon.png"
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Media Manager",
+      "artifactName": "Media-Manager-Setup-${version}.exe",
+      "installerIcon": "icon.ico",
+      "uninstallerIcon": "icon.ico"
     },
     "asar": true,
     "asarUnpack": [
+      "icon.ico",
       "dist-electron/workers/**/*",
-      "node_modules/onnxruntime-node/**/*",
-      "node_modules/sharp/**/*",
-      "node_modules/@img/**/*"
+      "node_modules/**/*"
     ],
     "extraResources": [
       {

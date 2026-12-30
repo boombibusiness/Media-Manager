@@ -309,9 +309,16 @@ async function bootstrap(): Promise<void> {
   registerClipperIpc(ctx);
 
   const createWindow = () => {
-    const icoCandidate = path.join(app.getAppPath(), 'icon.ico');
+    const rawIcoCandidate = path.join(app.getAppPath(), 'icon.ico');
+    const unpackedIcoCandidate = app.isPackaged
+      ? rawIcoCandidate.replace('app.asar', 'app.asar.unpacked')
+      : rawIcoCandidate;
     const pngCandidate = path.join(app.getAppPath(), 'icon.png');
-    const iconCandidate = fs.existsSync(icoCandidate) ? icoCandidate : pngCandidate;
+    const iconCandidate = fs.existsSync(unpackedIcoCandidate)
+      ? unpackedIcoCandidate
+      : fs.existsSync(rawIcoCandidate)
+        ? rawIcoCandidate
+        : pngCandidate;
 
     let appIcon: Electron.NativeImage | undefined;
     if (fs.existsSync(iconCandidate)) {
