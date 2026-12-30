@@ -8,7 +8,7 @@ A local Windows desktop application for video editors to download, organize, cli
 
 ---
 
-## Features (v2.0.0)
+## Features (v2.0.1)
 
 ### Workspace & Project Organization
 - **Projects & Folder Templates:** Manage multiple pinned and recent workspaces, create projects from customizable nested folder templates (including a built-in `Standard Edit` preset or your own), and drag-to-reorder projects and subfolders.
