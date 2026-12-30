@@ -53,6 +53,15 @@ To download age-restricted, private, or rate-limited posts from platforms like I
 
 ---
 
+### Where Files Are Stored & How to Uninstall
+Media Manager uses a per-user Windows installer (no Admin prompt required):
+- **Installed app:** `%LOCALAPPDATA%\Programs\media-manager`
+- **Settings, workspaces, Global Bins, Notes & ONNX models:** `%APPDATA%\Media Manager`
+- **Launching:** Open **Media Manager** from the Start Menu or Desktop shortcut (you can delete `Media-Manager-Setup-2.0.0.exe` after installing).
+- **Uninstalling:** Go to **Windows Settings → Apps → Installed apps → Media Manager → Uninstall**. This removes the app and shortcuts while keeping your saved data in `%APPDATA%\Media Manager` safe in case you reinstall later.
+
+---
+
 ## Development & Building from Source
 
 ### Prerequisites
